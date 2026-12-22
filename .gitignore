@@ -1,0 +1,17 @@
+node_modules/
+client/dist/
+server/dist/
+shared/dist/
+data/
+backups/
+.env
+playwright-report/
+test-results/
+*.log
+*.db
+*.db-shm
+*.db-wal
+*.tsbuildinfo
+.DS_Store
+.workbuddy/
+exports/

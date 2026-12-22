@@ -1,0 +1,11 @@
+import { useEffect, useState } from 'react';
+import { ScrollText } from 'lucide-react';
+import { errorMessage, formatDate, request } from '../../api';
+import { Empty, ErrorState, Loading } from '../../components/ui';
+
+interface AuditLog { id: number; createdAt: string; userName?: string; operatorName?: string; actorName?: string; action: string; entityType?: string; targetType?: string; entityId?: number | string; targetId?: number | string; details?: string | Record<string, unknown>; metadata?: Record<string, unknown>; ip?: string }
+export default function AuditLogs() {
+  const [items, setItems] = useState<AuditLog[]>([]); const [loading, setLoading] = useState(true); const [error, setError] = useState(''); const [reload, setReload] = useState(0);
+  useEffect(() => { let active = true; setLoading(true); request<{ items: AuditLog[] }>('/api/admin/audit-logs').then((result) => { if (active) { setItems(result.items); setError(''); } }).catch((err) => { if (active) setError(errorMessage(err)); }).finally(() => { if (active) setLoading(false); }); return () => { active = false; }; }, [reload]);
+  return <div><section className="admin-page-title"><div><span className="eyebrow">AUDIT</span><h1>审计日志</h1><p>记录登录、人员配置、周期操作、评价退回及导出等关键行为。</p></div></section><section className="card table-card">{loading ? <Loading /> : error ? <ErrorState message={error} retry={() => setReload((value) => value + 1)} /> : items.length === 0 ? <Empty title="暂无审计记录" /> : <div className="table-scroll"><table className="data-table audit-table"><thead><tr><th>时间</th><th>操作者</th><th>操作</th><th>对象类型</th><th>对象 ID</th><th>详情</th><th>IP 地址</th></tr></thead><tbody>{items.map((item) => <tr key={item.id}><td className="nowrap">{formatDate(item.createdAt)}</td><td><strong>{item.userName || item.operatorName || item.actorName || '系统'}</strong></td><td><span className="audit-action"><ScrollText size={14} />{item.action}</span></td><td>{item.entityType || item.targetType || '—'}</td><td>{item.entityId || item.targetId || '—'}</td><td className="audit-details">{typeof item.details === 'string' ? item.details : JSON.stringify(item.details || item.metadata || {})}</td><td>{item.ip || '—'}</td></tr>)}</tbody></table></div>}</section></div>;
+}

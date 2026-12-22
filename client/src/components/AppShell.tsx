@@ -1,0 +1,59 @@
+import { useCallback, useEffect, useState } from 'react';
+import { BarChart3, BellRing, ClipboardCheck, LogOut, Network, Settings, ShieldCheck } from 'lucide-react';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import type { Period } from '@cadre/shared';
+import { errorMessage, formatDate, request } from '../api';
+import { useAuth } from '../auth';
+import { Button, StatusBadge, useToast } from './ui';
+
+interface ReminderItem { id: number; periodId: number; periodName: string; endAt: string; remaining: number; createdAt: string }
+
+export default function AppShell() {
+  const { user, logout } = useAuth();
+  const [periods, setPeriods] = useState<Period[]>([]);
+  const [reminders, setReminders] = useState<ReminderItem[]>([]);
+  const navigate = useNavigate(); const location = useLocation(); const toast = useToast();
+  const loadReminders = useCallback(async () => {
+    if (!user || user.role !== 'evaluator') { setReminders([]); return; }
+    try {
+      const result = await request<{ items: ReminderItem[] }>('/api/reminders/mine');
+      setReminders(result.items || []);
+    } catch { /* 轮询失败不打断页面操作 */ }
+  }, [user]);
+  useEffect(() => { request<{ items: Period[] }>('/api/periods').then((result) => setPeriods(result.items || [])).catch(() => setPeriods([])); }, []);
+  useEffect(() => {
+    if (!user || user.role !== 'evaluator') { setReminders([]); return; }
+    void loadReminders();
+    const timer = window.setInterval(() => void loadReminders(), 30_000);
+    const onFocus = () => void loadReminders();
+    window.addEventListener('focus', onFocus);
+    return () => { window.clearInterval(timer); window.removeEventListener('focus', onFocus); };
+  }, [user, loadReminders]);
+  useEffect(() => { if (user?.role === 'evaluator') void loadReminders(); }, [location.pathname, location.search, user, loadReminders]);
+  async function dismissReminder(id: number) {
+    try { await request(`/api/reminders/${id}/read`, { method: 'POST' }); setReminders((items) => items.filter((item) => item.id !== id)); }
+    catch (err) { toast(errorMessage(err), 'error'); }
+  }
+  const selectedPeriodId = Number(new URLSearchParams(location.search).get('periodId')) || null;
+  const period = periods.find((item) => item.id === selectedPeriodId) || null;
+  const periodSearch = selectedPeriodId ? `?periodId=${selectedPeriodId}` : '';
+  async function signOut() {
+    try { await logout(); navigate('/login', { replace: true }); }
+    catch { toast('退出失败，请重试', 'error'); }
+  }
+  const links = [
+    { to: '/', label: '协同互评', icon: ClipboardCheck, end: true },
+    { to: '/my-results', label: '我的结果', icon: BarChart3 },
+    { to: '/profile', label: '个人设置', icon: Settings },
+  ];
+  return <div className="app-shell">
+    <header className="topbar"><div className="topbar-inner"><NavLink to={`/${periodSearch}`} className="app-brand"><span className="brand-mark"><Network size={22} /></span><span><strong>干部协同评价</strong><small>COLLABORATION REVIEW</small></span></NavLink><nav className="desktop-nav" aria-label="主导航">{links.map(({ to, label, icon: Icon, end }) => <NavLink key={to} to={`${to}${to === '/' ? periodSearch : ''}`} end={end}><Icon size={19} />{label}</NavLink>)}{user?.role === 'admin' && <NavLink to="/admin"><ShieldCheck size={19} />管理后台</NavLink>}</nav><div className="user-area"><div className="user-avatar">{user?.name.slice(0, 1)}</div><div className="user-meta"><strong>{user?.name}</strong><span>{user?.departmentName || user?.company || '评价人'}</span></div><button className="icon-btn" data-testid="logout-button" onClick={() => void signOut()} title="退出登录" aria-label="退出登录"><LogOut size={21} /></button></div></div></header>
+    {period && <div className="period-strip"><div><span className="period-dot" />所选周期：<strong>{period.name}</strong><StatusBadge status={period.status} /><span className="period-deadline">截止 {formatDate(period.endAt)}</span></div></div>}
+    <main className="page-container">{reminders.length > 0 && <div className="reminder-stack">{reminders.map((reminder) => <div className="reminder-banner" role="alert" data-testid="reminder-banner" key={reminder.id}>
+      <span className="reminder-icon"><BellRing size={20} /></span>
+      <div className="reminder-copy"><strong>催办提醒 · {reminder.periodName}</strong><p>管理员提醒您：还有 {reminder.remaining} 项协同互评尚未提交，请于 {formatDate(reminder.endAt)} 前完成。</p></div>
+      <div className="reminder-actions"><Button size="sm" onClick={() => navigate(`/?periodId=${reminder.periodId}`)}>立即填写</Button><Button size="sm" variant="secondary" onClick={() => void dismissReminder(reminder.id)}>知道了</Button></div>
+    </div>)}</div>}<Outlet /></main>
+    <nav className="mobile-nav" aria-label="移动端主导航">{links.map(({ to, label, icon: Icon, end }) => <NavLink key={to} to={`${to}${to === '/' ? periodSearch : ''}`} end={end}><Icon size={21} /><span>{label}</span></NavLink>)}</nav>
+  </div>;
+}
