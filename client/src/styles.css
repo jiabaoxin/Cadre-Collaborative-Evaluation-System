@@ -964,9 +964,9 @@ body:has(.worksheet-page) .period-strip > div { max-width: none; padding-inline:
 .worksheet-save-state.is-pending { color: #9b6a13; }
 .worksheet-save-state.is-error { color: var(--red); }
 .worksheet-scroll { max-height: calc(100vh - 210px); min-height: 340px; overflow: auto; overscroll-behavior: contain; background: #fff; scrollbar-width: thin; scrollbar-color: #cfdae6 transparent; }
-.worksheet-table { width: calc(100% + 96px); border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: 12.5px; }
+.worksheet-table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: 12.5px; }
 .worksheet-col-person { width: clamp(158px, 10.5vw, 182px); }
-.worksheet-col-score { width: clamp(84px, 6.4vw, 118px); }
+.worksheet-col-score { width: clamp(112px, 7.6vw, 126px); }
 .worksheet-col-total { width: 92px; }
 .worksheet-table thead th { position: sticky; top: 0; z-index: 3; padding: 8px 7px; background: #f3f7fb; border-bottom: 1px solid #dbe5ef; text-align: center; vertical-align: middle; color: #405673; font-weight: 600; }
 .worksheet-table thead th.worksheet-person-head { left: 0; z-index: 5; color: #24405f; font-size: 13px; box-shadow: 1px 0 0 #dbe5ef; }
@@ -992,7 +992,7 @@ body:has(.worksheet-page) .period-strip > div { max-width: none; padding-inline:
 .worksheet-overall-toggle { display: inline-flex; align-items: center; gap: 3px; min-height: 26px; padding: 0 9px; border: 1px solid #a8c8ee; border-radius: 6px; background: #f2f8ff; color: #155fb1; font-size: 11.5px; font-weight: 600; transition: .16s; }
 .worksheet-overall-toggle:hover, .worksheet-overall-toggle.is-open { border-color: var(--primary); background: var(--primary); color: #fff; }
 .worksheet-score-cell { border-left: 1px solid #edf1f5; }
-.worksheet-select { display: block; width: 100%; min-width: 0; min-height: 36px; padding: 6px 22px 6px 8px; font-size: 12px; border-radius: 8px; color: #33475f; background-color: #fff; }
+.worksheet-select { display: block; width: 100%; min-width: 0; min-height: 36px; padding: 6px 24px 6px 8px; font-size: 12px; border-radius: 8px; color: #33475f; background-color: #fff; }
 .worksheet-select:disabled { opacity: 1; background-color: #f6f8fb; border-color: #e5eaf0; color: #4d6078; }
 .worksheet-select.is-excellent { border-color: #8fbcf0; background-color: #f1f7ff; color: #155fb1; font-weight: 600; }
 .worksheet-select.is-good { border-color: #a9d6c4; background-color: #f2fbf7; color: #166b4c; font-weight: 600; }
