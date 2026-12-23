@@ -6,6 +6,7 @@ import { LEVELS, formatScore, meaningfulLength } from '@cadre/shared';
 import type { LevelKey, WorksheetData, WorksheetRow, WorksheetSubmitResponse } from '@cadre/shared';
 import { errorMessage, jsonBody, queryString, request } from '../api';
 import PeriodSwitcher, { defaultTaskPeriod, useAvailablePeriods } from '../components/PeriodSwitcher';
+import { usePeriodStats } from '../components/periodStats';
 import { Button, Empty, ErrorState, Input, Loading, Modal, StatusBadge, useToast } from '../components/ui';
 
 function serializeRow(row: WorksheetRow): string {
@@ -60,7 +61,6 @@ export default function EvaluatorHome() {
   const [saveTick, setSaveTick] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [submitDialog, setSubmitDialog] = useState<SubmitDialogState | null>(null);
-  const [criteriaOpen, setCriteriaOpen] = useState(false);
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const [search, setSearch] = useState('');
   const [company, setCompany] = useState('');
@@ -71,6 +71,7 @@ export default function EvaluatorHome() {
   const savedRef = useRef<Record<number, string>>({});
   const savingRef = useRef(false);
   const toast = useToast();
+  const { setStats } = usePeriodStats();
 
   useEffect(() => {
     if (periodsLoading || selectedPeriodId || periods.length === 0) return;
@@ -269,7 +270,12 @@ export default function EvaluatorHome() {
   const total = rows.length;
   const submittedCount = rows.filter((row) => row.status === 'submitted').length;
   const draftCount = rows.filter((row) => row.status === 'draft').length;
-  const percent = total ? Math.round(submittedCount / total * 100) : 0;
+  const statsText = submittedCount === total ? '全部人员已提交' : `未开始 ${rows.length - submittedCount - draftCount} 人 · 草稿 ${draftCount} 人 · 待提交 ${total - submittedCount} 人`;
+  useEffect(() => {
+    if (!data) { setStats(''); return; }
+    setStats(statsText);
+    return () => setStats('');
+  }, [data, statsText, setStats]);
   const open = period?.status === 'open';
   const editable = open && !submitting;
   const maxTotal = period ? period.scores.excellent * items.length : 0;
@@ -299,18 +305,19 @@ export default function EvaluatorHome() {
         : !data || !period ? <Empty title="当前周期暂无评价任务" description="请切换其他周期，或联系管理员确认人员配置。" />
         : <>
           {period.status === 'closed' && <div className="history-notice worksheet-history-notice">本周期已关闭，以下评价内容仅可回看，不能修改或继续提交。</div>}
-          <section className="progress-card worksheet-progress">
-            <div className="progress-copy">
-              <span className="progress-icon"><CheckCircle2 size={22} /></span>
-              <div><p>{period.name} · 完成进度</p><div className="progress-number">已提交 <strong>{submittedCount}</strong><span> / {total} 人</span></div></div>
-              <div className="progress-side">
-                <span className="progress-stats" data-testid="worksheet-stats">{submittedCount === total ? '全部人员已提交' : `未开始 ${rows.length - submittedCount - draftCount} 人 · 草稿 ${draftCount} 人 · 待提交 ${total - submittedCount} 人`}</span>
-                <div className="progress-percent">{percent}<small>%</small></div>
+          <section className="progress-card worksheet-criteria-card">
+            <div className="progress-criteria-panel" data-testid="criteria-panel">
+              <div className="criteria-panel-head">
+                <strong><BookOpen size={14} />评分标准</strong>
+                <span>以下为当前周期{period ? `「${period.name}」` : ''}适用的评分标准，共 {items.length} 项；各档分值与定义如下。</span>
               </div>
-            </div>
-            <div className="progress-track" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100} aria-label={`已提交${submittedCount}人，共${total}人`}><span style={{ width: `${percent}%` }} /></div>
-            <div className="progress-foot">
-              <span>{open ? '整表填写，修改后自动保存草稿' : '历史周期只读回看'}</span>
+              <div className="criteria-list criteria-list-compact">
+                {items.map((item, index) => <article key={item.code}>
+                  <h3><span>{String(index + 1).padStart(2, '0')}</span>{item.title}</h3>
+                  {item.prompt && <p>{item.prompt}</p>}
+                  <dl>{LEVELS.map((level) => <div key={level.key}><dt className={`criteria-level is-${level.key}`}>{level.label} · {period ? period.scores[level.key] : level.defaultScore} 分</dt><dd>{item.anchors[level.key]}</dd></div>)}</dl>
+                </article>)}
+              </div>
             </div>
           </section>
 
@@ -326,7 +333,6 @@ export default function EvaluatorHome() {
                 <span className="worksheet-count" data-testid="worksheet-count">显示 {filteredRows.length} / {total} 人</span>
               </div>
               <div className="worksheet-actions">
-                <button type="button" className="worksheet-criteria-btn" onClick={() => setCriteriaOpen(true)}><BookOpen size={15} />评分标准</button>
                 {open && <>
                   <span className={`worksheet-save-state${saveState === 'error' ? ' is-error' : dirtyCount > 0 ? ' is-pending' : ''}`} data-testid="worksheet-save-state">
                     {saveState === 'saving' ? <Clock3 size={14} className="spin" /> : saveState === 'saved' && dirtyCount === 0 ? <CheckCircle2 size={14} /> : null}{saveStateText}
@@ -457,17 +463,6 @@ export default function EvaluatorHome() {
         </div>}
         {submitDialog.ids.length === 0 && submitDialog.skipped.length === 0 && <p>当前没有需要提交的评价。</p>}
       </>}
-    </Modal>
-
-    <Modal open={criteriaOpen} onClose={() => setCriteriaOpen(false)} title="评分标准" wide footer={<Button variant="secondary" onClick={() => setCriteriaOpen(false)}>关闭</Button>}>
-      <p className="criteria-hint">以下为当前周期{period ? `「${period.name}」` : ''}适用的评分标准，共 {items.length} 项。</p>
-      <div className="criteria-list" data-testid="criteria-modal">
-        {items.map((item, index) => <article key={item.code}>
-          <h3><span>{String(index + 1).padStart(2, '0')}</span>{item.title}</h3>
-          {item.prompt && <p>{item.prompt}</p>}
-          <dl>{LEVELS.map((level) => <div key={level.key}><dt className={`criteria-level is-${level.key}`}>{level.label} · {period ? period.scores[level.key] : level.defaultScore} 分</dt><dd>{item.anchors[level.key]}</dd></div>)}</dl>
-        </article>)}
-      </div>
     </Modal>
   </>;
 }

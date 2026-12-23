@@ -133,6 +133,7 @@ svg { flex-shrink: 0; }
 .period-strip strong { color: #245684; }
 .period-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--primary); box-shadow: 0 0 0 3px rgba(37,125,224,.12); margin-right: 4px; }
 .period-deadline { margin-left: 14px; color: #7189a2; }
+.period-stats { margin-left: 14px; color: #3f6185; font-size: 13px; white-space: nowrap; }
 .page-container { max-width: 1440px; margin: auto; padding: 36px 32px 60px; }
 .mobile-nav { display: none; }
 .welcome-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 25px; margin-bottom: 26px; }
@@ -529,8 +530,9 @@ svg { flex-shrink: 0; }
   .app-brand small { display: none; }
   .user-meta { display: none; }
   .user-area { gap: 5px; }
-  .period-strip > div { padding-inline: 15px; }
+  .period-strip > div { padding-inline: 15px; flex-wrap: wrap; }
   .period-deadline { display: none; }
+  .period-stats { margin-left: 0; flex-basis: 100%; font-size: 12px; white-space: normal; }
   .page-container { padding: 23px 14px 88px; }
   .welcome-row { align-items: flex-start; margin-bottom: 20px; }
   .results-heading { flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
@@ -840,12 +842,7 @@ svg { flex-shrink: 0; }
 /* Worksheet evaluation page: one table for all evaluated people */
 body:has(.worksheet-page) .page-container { max-width: none; padding: 22px 24px 40px; }
 .worksheet-page .welcome-row { margin-bottom: 14px; }
-.worksheet-progress { padding: 16px 24px 13px; margin-bottom: 14px; }
-.worksheet-progress .progress-icon { width: 42px; height: 42px; border-radius: 12px; }
-.worksheet-progress .progress-number strong { font-size: 25px; }
-.worksheet-progress .progress-percent { font-size: 29px; }
-.worksheet-progress .progress-track { margin-top: 13px; }
-.worksheet-progress .progress-foot { margin-top: 8px; justify-content: flex-end; }
+.worksheet-criteria-card { padding: 12px; margin-bottom: 14px; }
 .worksheet-history-notice { margin: 0 0 14px; }
 .worksheet-card { overflow: hidden; }
 .worksheet-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 14px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
@@ -858,8 +855,18 @@ body:has(.worksheet-page) .page-container { max-width: none; padding: 22px 24px 
 .worksheet-count { color: #8391a2; font-size: 12px; white-space: nowrap; }
 .worksheet-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 .worksheet-actions .btn { min-height: 34px; }
-.worksheet-criteria-btn { display: inline-flex; align-items: center; gap: 5px; border: 1px solid #9dc3ee; background: #e9f3ff; border-radius: 8px; padding: 7px 11px; color: #1458a8; font-size: 12px; font-weight: 600; transition: .16s; }
-.worksheet-criteria-btn:hover { border-color: var(--primary); background: var(--primary); color: #fff; }
+.progress-criteria-panel { padding: 12px; border-radius: 12px; background: #fbfdff; color: #1c3552; }
+.criteria-panel-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-bottom: 10px; padding: 0 2px; }
+.criteria-panel-head strong { display: inline-flex; align-items: center; gap: 5px; color: #16385f; font-size: 13px; }
+.criteria-panel-head > span { color: #6a7f95; font-size: 12px; }
+.criteria-list-compact { grid-template-columns: repeat(auto-fit, minmax(min(215px, 100%), 1fr)); gap: 8px; }
+.criteria-list-compact article { padding: 8px 10px; background: #fff; border-color: #e2eaf3; border-radius: 10px; }
+.criteria-list-compact h3 { font-size: 12.5px; margin-bottom: 4px; line-height: 1.4; }
+.criteria-list-compact p { margin-bottom: 4px; font-size: 11px; }
+.criteria-list-compact dl { gap: 3px; }
+.criteria-list-compact dl > div { grid-template-columns: 74px minmax(0, 1fr); gap: 6px; }
+.criteria-list-compact .criteria-level { padding: 1px 5px; font-size: 10.5px; }
+.criteria-list-compact dd { margin: 0; font-size: 11.5px; line-height: 1.5; }
 .worksheet-save-state { display: inline-flex; align-items: center; gap: 5px; color: #8795a5; font-size: 12px; white-space: nowrap; }
 .worksheet-save-state svg { color: var(--green); }
 .worksheet-save-state.is-pending { color: #9b6a13; }
@@ -927,7 +934,6 @@ body:has(.worksheet-page) .page-container { max-width: none; padding: 22px 24px 
 .submit-skipped li { display: flex; gap: 8px; line-height: 1.5; }
 .submit-skipped li b { flex-shrink: 0; color: #66400a; }
 .submit-skipped li span { color: #98713c; }
-.criteria-hint { margin: 0 0 12px; padding: 9px 12px; border-radius: 8px; background: #f2f8ff; color: #3f5f85; font-size: 12px; line-height: 1.5; }
 .criteria-list { display: grid; gap: 16px; }
 .criteria-list article { padding: 14px 16px; border: 1px solid var(--line); border-radius: 11px; background: #fbfcfe; }
 .criteria-list h3 { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 4px; font-size: 14px; color: #1c385a; line-height: 1.55; }
@@ -955,14 +961,11 @@ body:has(.worksheet-page) .page-container { max-width: none; padding: 22px 24px 
 @media (max-width: 600px) {
   body:has(.worksheet-page) .page-container { padding: 18px 12px 80px; }
   .worksheet-page .welcome-row { margin-bottom: 14px; }
-  .worksheet-progress { padding: 16px; }
-  .worksheet-progress .progress-copy { flex-wrap: wrap; row-gap: 10px; }
-  .worksheet-progress .progress-side { width: 100%; margin-left: 0; justify-content: space-between; gap: 10px; }
-  .worksheet-progress .progress-stats { white-space: normal; }
+  .worksheet-criteria-card { padding: 8px; }
+  .progress-criteria-panel { padding: 10px; }
   .worksheet-filters .select { flex: 1; min-width: 100px; }
   .worksheet-count { width: 100%; }
   .worksheet-actions .btn { flex: 1; }
-  .worksheet-criteria-btn { width: 100%; justify-content: center; }
   .worksheet-scroll { max-height: calc(100vh - 290px); min-height: 300px; }
   .worksheet-foot { padding: 10px 12px; }
   .worksheet-foot span:last-child { display: none; }
