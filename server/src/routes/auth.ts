@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { requireAuth, SESSION_COOKIE } from '../auth.js';
 import { userById } from '../domain.js';
 import { audit, bodyObject, fail, now, phone, text } from '../http.js';
-import { hashPassword, hashToken, randomToken, verificationCode, verifyPassword } from '../security.js';
+import { hashPassword, hashToken, randomToken, verifyPassword } from '../security.js';
 
 interface AppLike { get(name: string): unknown }
 interface Bucket { start: number; count: number }
@@ -24,7 +24,6 @@ export function createAuthRouter(db: DatabaseSync, app: AppLike) {
   const router = Router();
   const sessionDays = Number(app.get('sessionDays')) || 7;
   const secureCookies = Boolean(app.get('secureCookies'));
-  const demoSms = Boolean(app.get('demoSms'));
 
   function startSession(req: Request, res: Response, userId: number): void {
     const token = randomToken();
@@ -59,48 +58,6 @@ export function createAuthRouter(db: DatabaseSync, app: AppLike) {
     buckets.delete(passwordKey);
     startSession(req, res, row.id);
     audit(db, req, '密码登录成功', 'user', row.id);
-    res.json({ user: req.user });
-  });
-
-  router.post('/auth/code/send', (req, res) => {
-    const body = bodyObject(req);
-    const login = phone(body.phone);
-    const ip = req.ip ?? '';
-    if (limited(`phone:${login}`, 10, 60 * 60_000) || limited(`ip:${ip}`, 40, 15 * 60_000)) {
-      fail(429, '验证码请求过于频繁，请稍后再试');
-    }
-    const latest = db.prepare('SELECT created_at FROM verification_codes WHERE phone = ? ORDER BY id DESC LIMIT 1').get(login) as
-      { created_at: string } | undefined;
-    const retryAfter = latest ? Math.ceil((new Date(latest.created_at).getTime() + 60_000 - Date.now()) / 1000) : 0;
-    if (retryAfter > 0) fail(429, `请在${retryAfter}秒后重新发送`);
-    const code = verificationCode();
-    const createdAt = now();
-    const expiresAt = new Date(Date.now() + 5 * 60_000).toISOString();
-    db.prepare(`INSERT INTO verification_codes (phone, code_hash, expires_at, request_ip, created_at)
-      VALUES (?, ?, ?, ?, ?)`).run(login, hashToken(`${login}:${code}`), expiresAt, ip, createdAt);
-    res.json({ message: '验证码已发送', expiresIn: 300, resendAfter: 60, retryAfter: 60, ...(demoSms ? { demoCode: code } : {}) });
-  });
-
-  router.post('/auth/login/code', (req, res) => {
-    const body = bodyObject(req);
-    const login = phone(body.phone);
-    const code = text(body.code, '验证码', { required: true });
-    if (!/^\d{6}$/.test(code)) fail(400, '请输入6位数字验证码', { code: '请输入6位数字验证码' });
-    const row = db.prepare(`SELECT * FROM verification_codes WHERE phone = ? AND consumed_at IS NULL
-      ORDER BY id DESC LIMIT 1`).get(login) as Record<string, unknown> | undefined;
-    if (!row || String(row.expires_at) <= now() || Number(row.attempts) >= 5) fail(401, '验证码不正确或已失效');
-    if (hashToken(`${login}:${code}`) !== String(row.code_hash)) {
-      const attempts = Number(row.attempts) + 1;
-      db.prepare('UPDATE verification_codes SET attempts = ?, consumed_at = CASE WHEN ? >= 5 THEN ? ELSE consumed_at END WHERE id = ?')
-        .run(attempts, attempts, now(), Number(row.id));
-      audit(db, req, '登录失败', 'auth', login, { method: 'code' });
-      fail(401, attempts >= 5 ? '验证码错误次数过多，请重新获取' : '验证码不正确或已失效');
-    }
-    const user = db.prepare('SELECT id, is_active FROM users WHERE phone = ?').get(login) as { id: number; is_active: number } | undefined;
-    db.prepare('UPDATE verification_codes SET consumed_at = ? WHERE id = ?').run(now(), Number(row.id));
-    if (!user || !user.is_active) fail(401, '验证码不正确或已失效');
-    startSession(req, res, user.id);
-    audit(db, req, '验证码登录成功', 'user', user.id);
     res.json({ user: req.user });
   });
 

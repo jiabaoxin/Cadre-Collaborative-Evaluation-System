@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 
 export function hashPassword(password: string): string {
   const salt = randomBytes(16);
@@ -24,8 +24,4 @@ export function randomToken(): string {
 
 export function hashToken(value: string): string {
   return createHash('sha256').update(value).digest('hex');
-}
-
-export function verificationCode(): string {
-  return randomInt(0, 1_000_000).toString().padStart(6, '0');
 }

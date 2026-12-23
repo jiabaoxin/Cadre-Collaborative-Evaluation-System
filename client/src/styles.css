@@ -97,9 +97,6 @@ svg { flex-shrink: 0; }
 .eyebrow { display: block; color: var(--primary); font-size: 10px; font-weight: 700; letter-spacing: 2.2px; margin-bottom: 8px; }
 .login-heading h2 { font-size: 28px; margin-bottom: 8px; letter-spacing: .5px; }
 .login-heading p { color: var(--muted); font-size: 14px; margin: 0; }
-.login-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border-radius: 10px; background: #f0f3f7; margin-bottom: 25px; }
-.login-tabs button { height: 39px; border: 0; border-radius: 7px; background: transparent; color: #6c7b8e; display: flex; align-items: center; justify-content: center; gap: 7px; font-size: 14px; }
-.login-tabs button.active { color: var(--primary); background: #fff; box-shadow: 0 2px 7px rgba(23, 45, 74, .08); font-weight: 600; }
 .login-card form { display: grid; gap: 19px; }
 .input-with-icon { position: relative; }
 .input-with-icon > svg { position: absolute; left: 13px; top: 50%; transform: translateY(-50%); color: #8b9aad; z-index: 1; }
@@ -110,14 +107,6 @@ svg { flex-shrink: 0; }
 .password-wrap { position: relative; }
 .password-wrap .input { padding-right: 44px; }
 .login-submit { width: 100%; min-height: 46px; margin-top: 2px; }
-.code-input-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 9px; }
-.code-input-row .btn { min-height: 42px; padding-inline: 12px; font-size: 12px; }
-.demo-code { display: flex; align-items: center; justify-content: space-between; gap: 10px; border: 1px solid #c9def5; background: #f1f7ff; padding: 11px 12px; border-radius: 9px; font-size: 12px; }
-.demo-code > div { display: grid; gap: 3px; }
-.demo-code strong { color: var(--primary); }
-.demo-code span { color: #56718f; }
-.demo-code b { color: #173e69; letter-spacing: 2px; }
-.demo-code button { border: 0; color: var(--primary); background: transparent; white-space: nowrap; font-weight: 600; }
 .login-help { color: #9aa6b5; text-align: center; font-size: 11px; line-height: 1.6; margin: 23px 0 0; }
 .login-copyright { color: #a1adba; font-size: 11px; margin-top: 28px; }
 

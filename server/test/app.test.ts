@@ -33,7 +33,7 @@ describe('干部协同评价后端（人员互评）', () => {
   before(async () => {
     directory = mkdtempSync(join(tmpdir(), 'cadre-server-test-'));
     db = openDatabase(join(directory, 'isolated.sqlite'));
-    app = createApp({ db, demoSms: true, serveStatic: false, secureCookies: false });
+    app = createApp({ db, serveStatic: false, secureCookies: false });
     evaluator = request.agent(app);
     await evaluator.post('/api/auth/login/password').send({ phone: roster[0][2], password: INITIAL_PASSWORD }).expect(200);
     admin = request.agent(app);
@@ -84,16 +84,10 @@ describe('干部协同评价后端（人员互评）', () => {
     await request(app).post('/api/auth/login/password').send({ phone: roster[32][2], password: 'NewTr@123456' }).expect(200);
   });
 
-  test('演示验证码哈希存储、60秒重发限制且一次性使用', async () => {
-    const sent = await request(app).post('/api/auth/code/send').send({ phone: roster[1][2] }).expect(200);
-    assert.match(sent.body.demoCode, /^\d{6}$/); assert.equal(sent.body.retryAfter, 60);
-    const stored = db.prepare('SELECT code_hash, expires_at FROM verification_codes WHERE phone = ? ORDER BY id DESC LIMIT 1').get(roster[1][2]) as { code_hash: string; expires_at: string };
-    assert.equal(stored.code_hash.length, 64); assert.equal(stored.code_hash.includes(sent.body.demoCode), false);
-    assert.ok(Date.parse(stored.expires_at) > Date.now() + 4 * 60_000);
-    await request(app).post('/api/auth/code/send').send({ phone: roster[1][2] }).expect(429);
-    const agent = request.agent(app);
-    await agent.post('/api/auth/login/code').send({ phone: roster[1][2], code: sent.body.demoCode }).expect(200);
-    await request(app).post('/api/auth/login/code').send({ phone: roster[1][2], code: sent.body.demoCode }).expect(401);
+  test('短信验证码登录接口已移除', async () => {
+    await request(app).post('/api/auth/code/send').send({ phone: roster[1][2] }).expect(404);
+    await request(app).post('/api/auth/login/code').send({ phone: roster[1][2], code: '123456' }).expect(404);
+    await request(app).post('/api/auth/login/password').send({ phone: roster[1][2], password: 'wrong-password' }).expect(401);
   });
 
   test('未登录与普通用户管理权限拦截', async () => {

@@ -15,16 +15,16 @@ async function logout(page: import('@playwright/test').Page) {
   await expect(page.getByTestId('phone-input')).toBeVisible();
 }
 
-test('演示验证码登录与登录页视觉检查', async ({ page }) => {
+test('登录页仅保留密码登录与视觉检查', async ({ page }) => {
   await page.goto('/login');
   await expect(page.getByRole('heading', { name: '欢迎登录' })).toBeVisible();
+  await expect(page.getByRole('tablist')).toHaveCount(0);
+  await expect(page.getByText('验证码登录')).toHaveCount(0);
+  await expect(page.getByText('获取验证码')).toHaveCount(0);
   await page.screenshot({ path: 'test-results/login-desktop.png', fullPage: true });
-  await page.getByRole('tab', { name: '验证码登录' }).click();
   await page.getByTestId('phone-input').fill('18531243057');
-  await page.getByRole('button', { name: '获取验证码' }).click();
-  await expect(page.getByText('演示模式', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '一键填入' }).click();
-  await page.getByTestId('code-login-submit').click();
+  await page.getByTestId('password-input').fill('Tr@123456');
+  await page.getByTestId('password-login-submit').click();
   await expect(page.locator('.worksheet-row')).toHaveCount(32);
   await logout(page);
 });

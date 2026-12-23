@@ -15,7 +15,6 @@ import { createAdminRouter } from './routes/admin.js';
 export interface AppOptions {
   db?: DatabaseSync;
   databasePath?: string;
-  demoSms?: boolean;
   serveStatic?: boolean;
   secureCookies?: boolean;
   sessionDays?: number;
@@ -36,7 +35,6 @@ export function createApp(options: AppOptions = {}) {
   const app = express();
   app.disable('x-powered-by');
   app.set('db', db);
-  app.set('demoSms', options.demoSms ?? process.env.DEMO_SMS === 'true');
   app.set('secureCookies', options.secureCookies ?? (process.env.COOKIE_SECURE ? process.env.COOKIE_SECURE === 'true' : process.env.NODE_ENV === 'production'));
   app.set('sessionDays', options.sessionDays ?? Number(process.env.SESSION_DAYS ?? 7));
   app.locals.db = db;
