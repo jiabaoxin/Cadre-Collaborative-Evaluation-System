@@ -6,11 +6,17 @@ import type { EvaluationItem, LevelKey, Period } from '@cadre/shared';
 import { requireAdmin } from '../auth.js';
 import { departmentById, evaluationGroupByPath, evaluationPersonById, groupAsDepartment, groupPathForUser, listDepartments, listEvaluationGroups, periodById, periodItems, rounded, tasksForUser, toPeriod, toUser, userById } from '../domain.js';
 import { transaction } from '../db.js';
-import { asyncRoute, audit, bodyObject, fail, now, pageParams, phone, requiredId, text } from '../http.js';
+import { asyncRoute, audit, bodyObject, fail, HttpError, now, pageParams, phone, requiredId, text } from '../http.js';
 import { currentItems, defaultScores, DEFAULT_INITIAL_PASSWORD } from '../seed.js';
 import { hashPassword } from '../security.js';
 import { getEvaluation } from './evaluations.js';
 import { buildResultsWorkbook } from '../resultsExport.js';
+import { updateWecomBinding } from '../wecomBinding.js';
+import type { WecomService } from '../wecom.js';
+import { freezePeriodRoster, idList, participantPerson, periodParticipants, savePeriodRoster } from '../participants.js';
+import { dispatchPeriodNotices, notificationSummary, queuePeriodNotices, saveWecomNotificationsEnabled, wecomNotificationsEnabled } from '../wecomNotices.js';
+import { resolveWecomAccount } from '../wecomAccounts.js';
+import { adminUser, directoryOnlyUsers, directoryStatus, isDirectoryManaged, syncWecomDirectory } from '../wecomDirectory.js';
 
 function selectedPeriod(db: DatabaseSync, req: Request): Period {
   if (req.query.periodId) return periodById(db, requiredId(String(req.query.periodId), '周期ID'));
@@ -124,7 +130,7 @@ function summaryRows(db: DatabaseSync, period: Period, query: Request['query']) 
     .all(...values) as unknown as Array<{ target_group_path: string; level: LevelKey; count: number }>;
   const items = periodItems(db, period.id);
   return rows.map((row) => {
-    const path = String(row.target_group_path); const group = evaluationGroupByPath(db, path);
+    const path = String(row.target_group_path); const group = evaluationGroupByPath(db, path, period.id);
     const distribution = Object.fromEntries(LEVELS.map((level) => [level.key,
       distributions.filter((entry) => entry.target_group_path === path && entry.level === level.key)
         .reduce((sum, entry) => sum + Number(entry.count), 0)]));
@@ -140,8 +146,8 @@ function summaryRows(db: DatabaseSync, period: Period, query: Request['query']) 
 }
 
 function personSummary(db: DatabaseSync, period: Period, userId: number) {
-  const person = evaluationPersonById(db, userId);
-  const group = evaluationGroupByPath(db, person.groupPath);
+  const person = evaluationPersonById(db, userId, false, period.id);
+  const group = evaluationGroupByPath(db, person.groupPath, period.id);
   const items = periodItems(db, period.id);
   const totals = db.prepare(`SELECT COUNT(*) AS count, AVG(total) AS average_total FROM (
     SELECT e.id, SUM(s.score) AS total FROM evaluations e JOIN evaluation_scores s ON s.evaluation_id = e.id
@@ -207,7 +213,7 @@ export function createAdminRouter(db: DatabaseSync) {
 
   router.get('/dashboard', (req, res) => {
     const period = selectedPeriod(db, req);
-    const users = db.prepare("SELECT id FROM users WHERE role = 'evaluator' AND is_active = 1 ORDER BY id").all() as unknown as Array<{ id: number }>;
+    const users = periodParticipants(db, period.id);
     const progress = users.map((user) => progressForUser(db, period.id, Number(user.id)));
     const submitted = progress.reduce((sum, row) => sum + row.submitted, 0);
     const draft = progress.reduce((sum, row) => sum + row.draft, 0);
@@ -219,11 +225,22 @@ export function createAdminRouter(db: DatabaseSync) {
     } });
   });
 
+  router.get('/wecom-directory/status', (req, res) => {
+    const wecom = req.app.get('wecom') as WecomService | undefined;
+    res.json({ enabled: Boolean(wecom), ...(wecom ? directoryStatus(db, wecom.config.corpId) : { total: 0, syncedAt: null, unmatched: [] }) });
+  });
+  router.post('/wecom-directory/sync', asyncRoute(async (req, res) => {
+    const wecom = req.app.get('wecom') as WecomService | undefined;
+    if (!wecom) fail(503, '企业微信尚未启用');
+    const result = await syncWecomDirectory(db, wecom);
+    audit(db, req, '同步企业微信通讯录', 'wecom_directory', wecom.config.corpId, { total: result.total, unmatched: result.unmatched.length });
+    res.json({ enabled: true, ...result });
+  }));
   router.get('/users', (req, res) => {
     const conditions = ['1 = 1']; const values: Array<string | number> = [];
     if (req.query.search) {
-      conditions.push('(u.name LIKE ? OR u.phone LIKE ? OR u.position LIKE ?)');
-      const search = `%${String(req.query.search).trim()}%`; values.push(search, search, search);
+      conditions.push('(u.name LIKE ? OR u.phone LIKE ? OR u.position LIKE ? OR d.full_path LIKE ? OR wb.wecom_user_id LIKE ?)');
+      const search = `%${String(req.query.search).trim()}%`; values.push(search, search, search, search, search);
     }
     if (req.query.company) { conditions.push('d.company = ?'); values.push(String(req.query.company)); }
     if (req.query.departmentId) { conditions.push('u.department_id = ?'); values.push(Number(req.query.departmentId)); }
@@ -231,16 +248,21 @@ export function createAdminRouter(db: DatabaseSync) {
       conditions.push('u.is_active = ?'); values.push(req.query.status === 'active' ? 1 : 0);
     }
     const rows = db.prepare(`SELECT u.*, d.name AS department_name, d.full_path AS department_path, d.company,
-        d.sort_order AS department_sort FROM users u LEFT JOIN departments d ON d.id = u.department_id
+        d.sort_order AS department_sort, d.is_active AS department_active, wb.wecom_user_id FROM users u LEFT JOIN departments d ON d.id = u.department_id
+        LEFT JOIN wecom_bindings wb ON wb.user_id = u.id
       WHERE ${conditions.join(' AND ')} ORDER BY u.is_active DESC, u.role DESC, d.sort_order, u.id`).all(...values) as unknown as Array<Record<string, unknown>>;
-    const all = rows.map((row) => ({ ...toUser(row), isActive: Boolean(row.is_active), createdAt: String(row.created_at), updatedAt: String(row.updated_at) }));
+    const search = String(req.query.search ?? '').trim().toLowerCase();
+    const directory = directoryOnlyUsers(db).filter((user) => (!search || `${user.name} ${user.phone} ${user.position} ${user.departmentPath} ${user.wecomUserId}`.toLowerCase().includes(search))
+      && (!req.query.company || user.company === req.query.company) && (!req.query.departmentId || user.departmentId === Number(req.query.departmentId))
+      && (!['active', 'inactive'].includes(String(req.query.status)) || user.isActive === (req.query.status === 'active')));
+    const all = [...rows.map((row) => ({ ...adminUser(db, row), createdAt: String(row.created_at), updatedAt: String(row.updated_at) })), ...directory];
     const page = Math.max(1, Number(req.query.page) || 1);
     const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize) || 100));
     const items = req.query.page || req.query.pageSize ? all.slice((page - 1) * pageSize, page * pageSize) : all;
     res.json({ items, total: all.length, page, pageSize });
   });
 
-  router.post('/users', (req, res) => {
+  router.post('/users', asyncRoute(async (req, res) => {
     const body = bodyObject(req);
     const login = phone(body.phone); const name = text(body.name, '姓名', { required: true, max: 50 });
     const role = roleValue(body.role ?? 'evaluator');
@@ -253,18 +275,49 @@ export function createAdminRouter(db: DatabaseSync) {
     if (password.length < 8) fail(400, '初始密码至少8个字符');
     if (db.prepare('SELECT id FROM users WHERE phone = ?').get(login)) fail(409, '手机号已存在');
     const timestamp = now();
-    const result = db.prepare(`INSERT INTO users (phone, name, password_hash, role, department_id, position, is_active, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(login, name, hashPassword(password), role, departmentId,
-        text(body.position, '岗位', { max: 100 }), booleanValue(body.isActive) ? 1 : 0, timestamp, timestamp);
-    const id = Number(result.lastInsertRowid);
+    const id = transaction(db, () => {
+      const result = db.prepare(`INSERT INTO users (phone, name, password_hash, role, department_id, position, is_active, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(login, name, hashPassword(password), role, departmentId,
+          text(body.position, '岗位', { max: 100 }), booleanValue(body.isActive) ? 1 : 0, timestamp, timestamp);
+      const userId = Number(result.lastInsertRowid);
+      updateWecomBinding(db, req, userId, body.wecomUserId);
+      if (body.personnelGroupIds !== undefined) {
+        const ids = idList(body.personnelGroupIds, '人员组');
+        if (ids.length && role !== 'evaluator') fail(400, '人员组只能添加评价人');
+        for (const groupId of ids) {
+          if (!db.prepare('SELECT 1 FROM personnel_groups WHERE id=? AND is_active=1').get(groupId)) fail(400, '人员组不存在或已停用');
+          db.prepare('INSERT INTO personnel_group_members(group_id,user_id) VALUES(?,?)').run(groupId, userId);
+        }
+      }
+      return userId;
+    });
     audit(db, req, '新增人员', 'user', id, { phone: login, name, role });
-    res.status(201).json({ user: userById(db, id) });
-  });
+    let wecomMatch: { status: string; message: string } | undefined;
+    const wecom = req.app.get('wecom') as WecomService | undefined;
+    if (wecom && role === 'evaluator') {
+      try {
+        db.prepare('DELETE FROM wecom_unmatched_mobiles WHERE corp_id=? AND phone=?').run(wecom.config.corpId, login);
+        const matched = await resolveWecomAccount(db, wecom, id);
+        wecomMatch = matched ? { status: 'matched', message: '企业微信账号已匹配' } : { status: 'unbound', message: '人员已新增；企业微信账号尚未匹配，请检查手机号或手动填写成员账号' };
+      } catch { wecomMatch = { status: 'failed', message: '人员已新增；企业微信账号暂未匹配，可稍后检查成员账号' }; }
+    }
+    res.status(201).json({ user: userById(db, id), ...(wecomMatch ? { wecomMatch } : {}) });
+  }));
 
   router.put('/users/:id', (req, res) => {
     const id = requiredId(req.params.id); const body = bodyObject(req);
     const old = db.prepare('SELECT * FROM users WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     if (!old) fail(404, '人员不存在');
+    if (isDirectoryManaged(db, id)) {
+      if (body.role !== undefined && body.role !== old.role) fail(400, '企业微信人员的管理员权限需使用独立管理员账号维护');
+      if (body.wecomUserId !== undefined || body.name !== undefined || body.phone !== undefined || body.departmentId !== undefined || body.position !== undefined) fail(400, '该人员资料由企业微信维护，请使用同步企业微信更新');
+      const active = body.isActive == null ? Boolean(old.is_active) : booleanValue(body.isActive);
+      if (id === req.user!.id && !active) fail(409, '不能停用当前管理员账号');
+      db.prepare('UPDATE users SET is_active=?,updated_at=? WHERE id=?').run(active ? 1 : 0, now(), id);
+      if (!active) db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
+      audit(db, req, '修改企业微信人员账号状态', 'user', id, { isActive: active });
+      res.json({ user: userById(db, id) }); return;
+    }
     const login = body.phone == null ? String(old.phone) : phone(body.phone);
     const duplicate = db.prepare('SELECT id FROM users WHERE phone = ? AND id != ?').get(login, id);
     if (duplicate) fail(409, '手机号已存在');
@@ -274,11 +327,17 @@ export function createAdminRouter(db: DatabaseSync) {
     if (role === 'evaluator') { if (!departmentId) fail(400, '评价人必须选择所属部门'); departmentById(db, departmentId); }
     const active = body.isActive == null ? Boolean(old.is_active) : booleanValue(body.isActive);
     if (id === req.user!.id && (!active || role !== 'admin')) fail(409, '不能停用或降级当前管理员账号');
-    db.prepare(`UPDATE users SET phone = ?, name = ?, role = ?, department_id = ?, position = ?, is_active = ?, updated_at = ? WHERE id = ?`)
-      .run(login, body.name == null ? String(old.name) : text(body.name, '姓名', { required: true, max: 50 }), role, departmentId,
-        body.position == null ? String(old.position) : text(body.position, '岗位', { max: 100 }), active ? 1 : 0, now(), id);
-    if (!active) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
-    audit(db, req, '修改人员', 'user', id, { phone: login, isActive: active });
+    const oldBinding = db.prepare('SELECT wecom_user_id FROM wecom_bindings WHERE user_id = ?').get(id) as { wecom_user_id: string } | undefined;
+    const bindingChanged = typeof body.wecomUserId === 'string' && (oldBinding?.wecom_user_id ?? '') !== body.wecomUserId.trim();
+    transaction(db, () => {
+      db.prepare(`UPDATE users SET phone = ?, name = ?, role = ?, department_id = ?, position = ?, is_active = ?, updated_at = ? WHERE id = ?`)
+        .run(login, body.name == null ? String(old.name) : text(body.name, '姓名', { required: true, max: 50 }), role, departmentId,
+          body.position == null ? String(old.position) : text(body.position, '岗位', { max: 100 }), active ? 1 : 0, now(), id);
+      updateWecomBinding(db, req, id, body.wecomUserId);
+      if (role !== 'evaluator') db.prepare('DELETE FROM personnel_group_members WHERE user_id=?').run(id);
+      if (!active || bindingChanged) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+      audit(db, req, '修改人员', 'user', id, { phone: login, isActive: active, ...(body.wecomUserId !== undefined ? { wecomBindingUpdated: true } : {}) });
+    });
     res.json({ user: userById(db, id) });
   });
 
@@ -300,7 +359,11 @@ export function createAdminRouter(db: DatabaseSync) {
     if (!user) fail(404, '人员不存在');
     const evaluationCount = Number((db.prepare('SELECT COUNT(*) AS count FROM evaluations WHERE evaluator_id = ? OR target_user_id = ?').get(id, id) as { count: number }).count);
     if (evaluationCount > 0) fail(409, `该人员已有 ${evaluationCount} 条评价记录，无法删除，请改为停用账号`);
+    if (db.prepare("SELECT 1 FROM period_participants p JOIN periods t ON t.id=p.period_id WHERE p.user_id=? AND t.status!='draft' LIMIT 1").get(id)) fail(409, '该人员已加入开启过的评价周期，无法删除，请改为停用账号');
     transaction(db, () => {
+      const draftIds = (db.prepare("SELECT p.period_id FROM period_participants p JOIN periods t ON t.id=p.period_id WHERE p.user_id=? AND t.status='draft'").all(id) as unknown as Array<{ period_id: number }>).map((row) => Number(row.period_id));
+      db.prepare("DELETE FROM period_participants WHERE user_id=? AND period_id IN (SELECT id FROM periods WHERE status='draft')").run(id);
+      for (const periodId of draftIds) db.prepare('UPDATE periods SET participant_count=(SELECT COUNT(*) FROM period_participants WHERE period_id=?) WHERE id=?').run(periodId, periodId);
       db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
       db.prepare('DELETE FROM reminders WHERE user_id = ?').run(id);
       db.prepare('UPDATE reminders SET created_by = NULL WHERE created_by = ?').run(id);
@@ -449,14 +512,18 @@ export function createAdminRouter(db: DatabaseSync) {
     if (!Number.isFinite(Date.parse(startAt)) || !Number.isFinite(Date.parse(endAt)) || Date.parse(endAt) <= Date.parse(startAt)) fail(400, '开始或结束时间不正确');
     const scores = body.scores ? validateScores(body.scores) : JSON.parse((db.prepare("SELECT value FROM settings WHERE key = 'scores'").get() as { value: string }).value) as Record<LevelKey, number>;
     const items = body.items === undefined ? validatePeriodItems(currentItems(db)) : validatePeriodItems(body.items);
-    const timestamp = now(); const result = db.prepare(`INSERT INTO periods
-      (name, year, quarter, start_at, end_at, status, scores_json, items_json, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)`).run(name, year, quarter, startAt, endAt, JSON.stringify(scores), JSON.stringify(items), timestamp, timestamp);
-    const id = Number(result.lastInsertRowid); audit(db, req, '新增周期', 'period', id, { year, quarter, itemCount: items.length });
+    const timestamp = now();
+    const id = transaction(db, () => {
+      const result = db.prepare(`INSERT INTO periods
+        (name, year, quarter, start_at, end_at, status, scores_json, items_json, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)`).run(name, year, quarter, startAt, endAt, JSON.stringify(scores), JSON.stringify(items), timestamp, timestamp);
+      const id = Number(result.lastInsertRowid); savePeriodRoster(db, id, body); return id;
+    });
+    audit(db, req, '新增周期', 'period', id, { year, quarter, itemCount: items.length });
     res.status(201).json({ period: periodById(db, id), items });
   });
   router.get('/periods/:id/items', (req, res) => {
-    const id = requiredId(req.params.id, '周期ID'); res.json({ period: periodById(db, id), items: periodItems(db, id) });
+    const id = requiredId(req.params.id, '周期ID'); res.json({ period: periodById(db, id), items: periodItems(db, id), participants: periodParticipants(db, id) });
   });
   router.put('/periods/:id/items', (req, res) => {
     const id = requiredId(req.params.id, '周期ID'); const period = periodById(db, id);
@@ -484,6 +551,7 @@ export function createAdminRouter(db: DatabaseSync) {
       const items = body.items === undefined ? periodItems(db, id) : validatePeriodItems(body.items);
       db.prepare(`UPDATE periods SET name = ?, year = ?, quarter = ?, start_at = ?, end_at = ?, items_json = ?, updated_at = ? WHERE id = ?`)
         .run(name, year, quarter, startAt, endAt, JSON.stringify(items), now(), id);
+      if (body.participantIds !== undefined || body.personnelGroupIds !== undefined) savePeriodRoster(db, id, body);
     });
     audit(db, req, '修改周期', 'period', id);
     res.json({ period: periodById(db, id), items: periodItems(db, id) });
@@ -507,18 +575,44 @@ export function createAdminRouter(db: DatabaseSync) {
     });
     res.json({ message: '周期已删除', deleted: { id, name: row.name, evaluationCount: Number(counts.evaluations), submittedCount: Number(counts.submitted) } });
   });
-  router.post('/periods/:id/open', (req, res) => {
-    const id = requiredId(req.params.id);
+  router.post('/periods/:id/open', asyncRoute(async (req, res) => {
+    const id = requiredId(String(req.params.id));
+    const wecom = req.app.get('wecom') as WecomService | undefined;
     transaction(db, () => {
       const period = periodById(db, id); if (period.status !== 'draft') fail(409, '只有草稿周期可以开启');
       const items = periodItems(db, id);
       if (items.length < 1 || items.length > 10) fail(409, '开放周期前须配置1至10个评价项');
+      freezePeriodRoster(db, id);
       const setting = db.prepare("SELECT value FROM settings WHERE key = 'scores'").get() as { value: string };
       db.prepare("UPDATE periods SET status = 'open', scores_json = ?, result_published_at = NULL, updated_at = ? WHERE id = ?")
         .run(setting.value, now(), id);
+      queuePeriodNotices(db, id, Boolean(wecom));
     });
-    audit(db, req, '开启周期', 'period', id); res.json({ period: periodById(db, id), items: periodItems(db, id) });
+    audit(db, req, '开启周期', 'period', id);
+    if (wecom) await dispatchPeriodNotices(db, wecom, id);
+    res.json({ period: periodById(db, id), items: periodItems(db, id), notifications: notificationSummary(db, id), notificationsEnabled: wecomNotificationsEnabled(db) });
+  }));
+  router.get('/periods/:id/notifications', (req, res) => {
+    const id = requiredId(req.params.id, '周期ID'); periodById(db, id);
+    const rows = db.prepare(`SELECT n.id,n.user_id AS userId,p.name,n.status,n.attempts,n.error,n.sent_at AS sentAt
+      FROM wecom_notifications n JOIN period_participants p ON p.period_id=n.period_id AND p.user_id=n.user_id
+      WHERE n.period_id=? ORDER BY n.id`).all(id);
+    res.json({ summary: notificationSummary(db, id), items: rows, notificationsEnabled: wecomNotificationsEnabled(db) });
   });
+  router.post('/periods/:id/notifications/retry', asyncRoute(async (req, res) => {
+    const id = requiredId(String(req.params.id), '周期ID'); const period = periodById(db, id);
+    if (period.status !== 'open') fail(409, '只能重发开放周期的评价提醒');
+    if (!wecomNotificationsEnabled(db)) fail(409, '企业微信通知已关闭，请先在周期与评分中开启通知开关');
+    const wecom = req.app.get('wecom') as WecomService | undefined;
+    if (!wecom) fail(503, '企业微信尚未启用');
+    db.prepare(`DELETE FROM wecom_unmatched_mobiles WHERE corp_id=? AND phone IN
+      (SELECT u.phone FROM wecom_notifications n JOIN users u ON u.id=n.user_id WHERE n.period_id=? AND n.status IN ('failed','unbound','disabled'))`)
+      .run(wecom.config.corpId, id);
+    db.prepare("UPDATE wecom_notifications SET status='pending',attempts=0,available_at=?,updated_at=? WHERE period_id=? AND status IN ('failed','unbound','disabled')").run(now(), now(), id);
+    await dispatchPeriodNotices(db, wecom, id);
+    audit(db, req, '重试周期通知', 'period', id);
+    res.json({ notifications: notificationSummary(db, id) });
+  }));
   router.post('/periods/:id/close', (req, res) => {
     const id = requiredId(req.params.id); const period = periodById(db, id);
     if (period.status !== 'open') fail(409, '只有开放周期可以关闭');
@@ -533,6 +627,18 @@ export function createAdminRouter(db: DatabaseSync) {
     audit(db, req, body.publish ? '发布结果' : '取消发布结果', 'period', id); res.json({ period: periodById(db, id) });
   });
 
+  router.get('/settings/notifications', (req, res) => {
+    res.json({ wecomNotificationsEnabled: wecomNotificationsEnabled(db), wecomConfigured: Boolean(req.app.get('wecom')) });
+  });
+  router.put('/settings/notifications', (req, res) => {
+    const enabled = bodyObject(req).wecomNotificationsEnabled;
+    if (typeof enabled !== 'boolean') fail(400, '企业微信通知开关必须为布尔值');
+    const cancelled = transaction(db, () => {
+      const count = saveWecomNotificationsEnabled(db, enabled);
+      audit(db, req, '设置企业微信通知开关', 'settings', 'wecom_notifications_enabled', { enabled, cancelled: count }); return count;
+    });
+    res.json({ wecomNotificationsEnabled: enabled, wecomConfigured: Boolean(req.app.get('wecom')), cancelled });
+  });
   router.get('/settings/scores', (_req, res) => {
     const setting = db.prepare("SELECT value FROM settings WHERE key = 'scores'").get() as { value: string } | undefined;
     res.json({ scores: setting ? JSON.parse(setting.value) : defaultScores(), items: currentItems(db) });
@@ -551,9 +657,8 @@ export function createAdminRouter(db: DatabaseSync) {
     const status = requestedStatus === 'completed' ? 'submitted' : requestedStatus === 'in_progress' ? 'draft' : requestedStatus;
     let rows: Array<Record<string, unknown>> = [];
     if (view === 'people') {
-      const users = db.prepare(`SELECT u.*, d.name AS department_name, d.full_path AS department_path, d.company
-        FROM users u LEFT JOIN departments d ON d.id = u.department_id WHERE u.role = 'evaluator' AND u.is_active = 1 ORDER BY u.id`)
-        .all() as unknown as Array<Record<string, unknown>>;
+      const users = db.prepare(`SELECT p.user_id AS id,p.*,'evaluator' AS role FROM period_participants p WHERE p.period_id=? ORDER BY p.user_id`)
+        .all(period.id) as unknown as Array<Record<string, unknown>>;
       const reminderRows = db.prepare(`SELECT user_id, COUNT(*) AS remind_count, MAX(created_at) AS last_reminded_at
         FROM reminders WHERE period_id = ? GROUP BY user_id`).all(period.id) as unknown as Array<{ user_id: number; remind_count: number; last_reminded_at: string }>;
       const reminderMap = new Map(reminderRows.map((row) => [Number(row.user_id), row]));
@@ -568,9 +673,8 @@ export function createAdminRouter(db: DatabaseSync) {
       if (company) rows = rows.filter((row) => (row.user as { company: string | null }).company === company);
       if (search) rows = rows.filter((row) => { const user = row.user as { name: string; phone: string; departmentPath: string | null }; return `${user.name}${user.phone}${user.departmentPath ?? ''}`.toLowerCase().includes(search); });
     } else {
-      const groups = listEvaluationGroups(db);
-      const users = (db.prepare("SELECT id FROM users WHERE role = 'evaluator' AND is_active = 1").all() as unknown as Array<{ id: number }>)
-        .map((user) => ({ id: Number(user.id), groupPath: groupPathForUser(db, Number(user.id)) }));
+      const groups = listEvaluationGroups(db, period.id);
+      const users = periodParticipants(db, period.id);
       rows = groups.map((group) => {
         const eligible = users.filter((user) => user.groupPath !== group.key);
         const evaluations = db.prepare('SELECT evaluator_id, status FROM evaluations WHERE period_id = ? AND target_group_path = ?')
@@ -579,12 +683,13 @@ export function createAdminRouter(db: DatabaseSync) {
         const relevant = evaluations.filter((evaluation) => eligibleIds.has(Number(evaluation.evaluator_id)));
         const submitted = relevant.filter((evaluation) => evaluation.status === 'submitted').length;
         const draft = relevant.filter((evaluation) => evaluation.status === 'draft').length;
-        const notStarted = eligible.length - relevant.length;
+        const expected = eligible.length * group.leaders.length;
+        const notStarted = Math.max(0, expected - relevant.length);
         const department = groupAsDepartment(group);
         return { group, department, groupPath: group.key, groupName: group.name, id: group.key, name: group.name,
-          company: group.company, fullPath: group.fullPath, departmentPath: group.fullPath, submitted, draft, notStarted, total: eligible.length,
-          completionRate: eligible.length ? rounded(submitted / eligible.length * 100) : 0,
-          status: submitted === eligible.length && eligible.length > 0 ? 'submitted' : submitted + draft > 0 ? 'draft' : 'not_started' };
+          company: group.company, fullPath: group.fullPath, departmentPath: group.fullPath, submitted, draft, notStarted, total: expected,
+          completionRate: expected ? rounded(submitted / expected * 100) : 0,
+          status: submitted === expected && expected > 0 ? 'submitted' : submitted + draft > 0 ? 'draft' : 'not_started' };
       });
       if (company) rows = rows.filter((row) => row.company === company);
       if (search) rows = rows.filter((row) => { const group = row.group as { fullPath: string; leaders: Array<{ name: string }> }; return `${group.fullPath}${group.leaders.map((leader) => leader.name).join('')}`.toLowerCase().includes(search); });
@@ -596,12 +701,14 @@ export function createAdminRouter(db: DatabaseSync) {
 
   router.get('/progress/users/:userId', (req, res) => {
     const userId = requiredId(req.params.userId, '人员ID'); const period = selectedPeriod(db, req);
+    participantPerson(db, period.id, userId);
     const user = userById(db, userId); if (!user || user.role !== 'evaluator') fail(404, '评价人不存在');
     res.json({ user, items: tasksForUser(db, period.id, userId), period });
   });
 
-  router.post('/progress/users/:userId/remind', (req, res) => {
-    const userId = requiredId(req.params.userId, '人员ID'); const period = selectedPeriod(db, req);
+  router.post('/progress/users/:userId/remind', asyncRoute(async (req, res) => {
+    const userId = requiredId(String(req.params.userId), '人员ID'); const period = selectedPeriod(db, req);
+    participantPerson(db, period.id, userId);
     const user = userById(db, userId); if (!user || user.role !== 'evaluator') fail(404, '评价人不存在');
     const row = db.prepare('SELECT is_active FROM users WHERE id = ?').get(userId) as { is_active: number } | undefined;
     if (!row || !row.is_active) fail(409, '该评价人已停用，无法催办');
@@ -617,8 +724,22 @@ export function createAdminRouter(db: DatabaseSync) {
       audit(db, req, '催办评价', 'user', userId, { periodId: period.id, periodName: period.name, remaining });
       return Number(result.lastInsertRowid);
     });
-    res.status(201).json({ reminder: { id: reminderId, userId, periodId: period.id, periodName: period.name, remaining, endAt: period.endAt, createdAt: timestamp } });
-  });
+    const wecom = req.app.get('wecom') as WecomService | undefined;
+    let delivery: { status: 'disabled' | 'unbound' | 'sent' | 'failed'; message: string } = { status: 'disabled', message: wecomNotificationsEnabled(db) ? '站内催办已发送' : '站内催办已发送；企业微信通知开关已关闭' };
+    if (wecom && wecomNotificationsEnabled(db)) {
+      try {
+        const recipient = await resolveWecomAccount(db, wecom, userId);
+        if (!wecomNotificationsEnabled(db)) delivery = { status: 'disabled', message: '站内催办已发送；企业微信通知开关已关闭' };
+        else if (!recipient) delivery = { status: 'unbound', message: '站内催办已发送；未匹配到企业微信成员账号，请检查手机号或手动设置成员账号' };
+        else {
+          await wecom.sendReminder(recipient, period, remaining);
+          delivery = { status: 'sent', message: '站内催办和企业微信通知已发送' };
+        }
+      } catch (error) { delivery = { status: 'failed', message: `站内催办已发送；${error instanceof HttpError ? error.message : '企业微信通知发送失败，请稍后重试'}` }; }
+      audit(db, req, '企业微信催办投递', 'user', userId, { periodId: period.id, status: delivery.status, message: delivery.message });
+    }
+    res.status(201).json({ reminder: { id: reminderId, userId, periodId: period.id, periodName: period.name, remaining, endAt: period.endAt, createdAt: timestamp }, wecom: delivery });
+  }));
 
   router.post('/evaluations/:id/return', (req, res) => {
     const id = requiredId(req.params.id); const reason = text(bodyObject(req).reason, '退回原因', { required: true, max: 1000 });
@@ -661,13 +782,13 @@ export function createAdminRouter(db: DatabaseSync) {
   router.get('/results/group', (req, res) => {
     const period = selectedPeriod(db, req); const groupPath = requestedGroupPath(db, req.query);
     if (!groupPath) fail(400, '请提供互评组路径');
-    const group = evaluationGroupByPath(db, groupPath);
+    const group = evaluationGroupByPath(db, groupPath, period.id);
     const items = detailIds(db, period.id, req.query, groupPath).map((id) => getEvaluation(db, id));
     res.json({ period, group, department: groupAsDepartment(group), items });
   });
   router.get('/results/departments/:departmentId', (req, res) => {
     const departmentId = requiredId(req.params.departmentId, '部门ID'); const period = selectedPeriod(db, req);
-    const department = departmentById(db, departmentId); const group = evaluationGroupByPath(db, department.evaluationGroupPath);
+    const department = departmentById(db, departmentId); const group = evaluationGroupByPath(db, department.evaluationGroupPath, period.id);
     const items = detailIds(db, period.id, req.query, department.evaluationGroupPath).map((id) => getEvaluation(db, id));
     res.json({ period, group, department: groupAsDepartment(group), actualDepartment: department, items });
   });

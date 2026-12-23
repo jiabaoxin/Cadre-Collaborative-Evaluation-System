@@ -16,12 +16,14 @@ import Users from './pages/admin/Users';
 import Departments from './pages/admin/Departments';
 import Periods from './pages/admin/Periods';
 import AuditLogs from './pages/admin/AuditLogs';
+import NoEvaluationAccess from './pages/NoEvaluationAccess';
 
 function Protected({ children, admin = false }: { children: ReactNode; admin?: boolean }) {
   const { user, loading } = useAuth(); const location = useLocation();
   if (loading) return <div className="full-page-loading"><Loading label="正在验证登录状态…" /></div>;
-  if (!user) return <Navigate to="/login" replace state={{ from: location.pathname }} />;
+  if (!user) return <Navigate to="/login" replace state={{ from: location.pathname + location.search }} />;
   if (admin && user.role !== 'admin') return <Navigate to="/" replace />;
+  if (user.role === 'visitor') return <NoEvaluationAccess />;
   return children;
 }
 

@@ -1,0 +1,260 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, test } from 'node:test';
+import type { DatabaseSync } from 'node:sqlite';
+import type { Express } from 'express';
+import request from 'supertest';
+import ExcelJS from 'exceljs';
+import { createApp } from '../src/app.js';
+import { openDatabase, transaction } from '../src/db.js';
+import { tasksForUser } from '../src/domain.js';
+import { HttpError } from '../src/http.js';
+import { initializePersonnel, periodParticipants } from '../src/participants.js';
+import { ADMIN_PASSWORD, ADMIN_PHONE, INITIAL_PASSWORD, roster } from '../src/seed.js';
+import { dispatchPeriodNotices, notificationSummary, queuePeriodNotices, wecomNotificationsEnabled } from '../src/wecomNotices.js';
+import { FakeWecom } from './helpers/fakeWecom.js';
+import { resolveWecomAccount } from '../src/wecomAccounts.js';
+
+describe('人员组、本期参与名单和开启通知', () => {
+  let db: DatabaseSync;
+  let app: Express;
+  let admin: ReturnType<typeof request.agent>;
+  let service: FakeWecom;
+  let year: number;
+  beforeEach(async () => {
+    db = openDatabase(':memory:'); service = new FakeWecom(); year = 2034;
+    service.mobileUsers = new Map(roster.map((person, index) => [person[2], `member.${index + 1}`]));
+    app = createApp({ db, wecom: service, serveStatic: false, secureCookies: false });
+    admin = request.agent(app);
+    await admin.post('/api/auth/login/password').send({ phone: ADMIN_PHONE, password: ADMIN_PASSWORD }).expect(200);
+  });
+  afterEach(() => db.close());
+  function cycle(extra: Record<string, unknown> = {}) {
+    const next = ++year;
+    return admin.post('/api/admin/periods').send({ year: next, quarter: 1, name: `${next}年测试周期`, startAt: `${next}-01-01T00:00:00.000Z`, endAt: `${next}-03-31T23:59:59.000Z`, ...extra });
+  }
+  async function person(id: number) {
+    const agent = request.agent(app);
+    await agent.post('/api/auth/login/password').send({ phone: roster[id - 1][2], password: INITIAL_PASSWORD }).expect(200);
+    return agent;
+  }
+  const payload = (periodId: number, targetUserId: number) => ({ periodId, targetUserId, scores: ['response', 'closure', 'information', 'dispute', 'management'].map((itemCode) => ({ itemCode, level: 'good', comment: '' })) });
+
+  test('原有干部迁入默认人员组与原周期名单，重复启动不会重建已修改的组', async () => {
+    const groups = await admin.get('/api/admin/personnel-groups').expect(200);
+    const original = groups.body.items.find((group: { name: string }) => group.name === '干部人员名单');
+    assert.equal(original.memberCount, 33); assert.equal(periodParticipants(db, 1).length, 33);
+    await admin.put(`/api/admin/personnel-groups/${original.id}`).send({ name: '维护后的名单', memberIds: [1, 2] }).expect(200);
+    initializePersonnel(db);
+    const after = await admin.get(`/api/admin/personnel-groups/${original.id}`).expect(200);
+    assert.deepEqual(after.body.group.memberIds, [1, 2]); assert.equal(after.body.group.name, '维护后的名单');
+    assert.equal(tasksForUser(db, 1, 1).length, 32);
+  });
+  test('人员组支持重叠成员与明细，管理员之外不可维护，新增人员可同时入组', async () => {
+    const created = await admin.post('/api/admin/personnel-groups').send({ name: '生产管理组', memberIds: [1, 2, 2] }).expect(201);
+    const id = created.body.group.id;
+    assert.deepEqual(created.body.group.memberIds, [1, 2]);
+    const detail = await admin.get(`/api/admin/personnel-groups/${id}`).expect(200);
+    assert.equal(detail.body.members.length, 2);
+    const other = await admin.post('/api/admin/personnel-groups').send({ name: '专项组', memberIds: [2, 3] }).expect(201);
+    assert.equal(other.body.group.memberCount, 2);
+    const evaluator = await person(1);
+    await evaluator.post('/api/admin/personnel-groups').send({ name: '越权', memberIds: [1] }).expect(403);
+    await admin.post('/api/admin/personnel-groups').send({ name: '非法成员', memberIds: [34] }).expect(400);
+    const added = await admin.post('/api/admin/users').send({ name: '新干部', phone: '13900000991', departmentId: 1, personnelGroupIds: [id] }).expect(201);
+    const refreshed = await admin.get(`/api/admin/personnel-groups/${id}`).expect(200);
+    assert.ok(refreshed.body.group.memberIds.includes(added.body.user.id));
+    await admin.post('/api/admin/users').send({ name: '无效组人员', phone: '13900000992', departmentId: 1, personnelGroupIds: [999999] }).expect(400);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM users WHERE phone=?').get('13900000992')!.n, 0);
+  });
+  test('新建周期可按多个组去重选人，也能只选组中一部分成员', async () => {
+    const one = await admin.post('/api/admin/personnel-groups').send({ name: '甲组', memberIds: [1, 2] }).expect(201);
+    const two = await admin.post('/api/admin/personnel-groups').send({ name: '乙组', memberIds: [2, 3] }).expect(201);
+    const response = await cycle({ personnelGroupIds: [one.body.group.id, two.body.group.id] }).expect(201);
+    assert.equal(response.body.period.participantCount, 3);
+    const members = await admin.get(`/api/admin/periods/${response.body.period.id}/items`).expect(200);
+    assert.deepEqual(members.body.participants.map((item: { id: number }) => item.id), [1, 2, 3]);
+    const partial = await cycle({ personnelGroupIds: [one.body.group.id, two.body.group.id], participantIds: [1, 3] }).expect(201);
+    assert.equal(partial.body.period.participantCount, 2);
+    assert.equal(partial.body.period.personnelGroups.length, 2);
+  });
+  test('无效、停用、管理员或空名单不会创建半成品周期，同互评组不可单独开启', async () => {
+    const count = Number(db.prepare('SELECT COUNT(*) AS n FROM periods').get()!.n);
+    for (const ids of [[], [34], [999999], [1, '2'], [-1]]) await cycle({ participantIds: ids }).expect(400);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM periods').get()!.n, count);
+    db.prepare('UPDATE users SET is_active=0 WHERE id=2').run();
+    await cycle({ participantIds: [1, 2] }).expect(400);
+    const same = await cycle({ participantIds: [7, 8] }).expect(201);
+    await admin.post(`/api/admin/periods/${same.body.period.id}/open`).expect(409);
+    assert.equal(service.opened.length, 0);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM wecom_notifications').get()!.n, 0);
+  });
+  test('本期任务、个人进度、组进度和导出都只覆盖被选中的成员', async () => {
+    const created = await cycle({ participantIds: [1, 2, 7, 8] }).expect(201); const id = created.body.period.id;
+    await admin.post(`/api/admin/periods/${id}/open`).expect(200);
+    const dashboard = await admin.get(`/api/admin/dashboard?periodId=${id}`).expect(200);
+    assert.equal(dashboard.body.stats.evaluators, 4); assert.equal(dashboard.body.stats.expected, 10);
+    assert.deepEqual(tasksForUser(db, id, 7).map((task) => task.targetUserId), [1, 2]);
+    const people = await admin.get(`/api/admin/progress?periodId=${id}&view=people`).expect(200);
+    assert.equal(people.body.total, 4); assert.equal(people.body.items.reduce((sum: number, item: { total: number }) => sum + item.total, 0), 10);
+    const groups = await admin.get(`/api/admin/progress?periodId=${id}&view=departments`).expect(200);
+    assert.equal(groups.body.items.reduce((sum: number, item: { total: number }) => sum + item.total, 0), 10);
+    assert.ok(groups.body.items.every((item: { notStarted: number }) => item.notStarted >= 0));
+    const exported = await admin.get(`/api/admin/results/export?periodId=${id}`).buffer(true).parse((res, done) => { const chunks: Buffer[] = []; res.on('data', (chunk) => chunks.push(Buffer.from(chunk))); res.on('end', () => done(null, Buffer.concat(chunks))); }).expect(200);
+    const workbook = new ExcelJS.Workbook(); await workbook.xlsx.load(exported.body);
+    const matrix = workbook.worksheets.find((sheet) => sheet.name.includes('矩阵'))!;
+    assert.ok(matrix); assert.equal(JSON.stringify(matrix.getSheetValues()).includes('段晓峰'), false);
+  });
+  test('未入选干部不能通过猜测周期或直接写接口查看和填写本期评价', async () => {
+    const created = await cycle({ participantIds: [1, 2] }).expect(201); const id = created.body.period.id;
+    await admin.post(`/api/admin/periods/${id}/open`).expect(200);
+    const outsider = await person(3);
+    assert.equal((await outsider.get('/api/periods').expect(200)).body.items.some((period: { id: number }) => period.id === id), false);
+    for (const path of [`/api/evaluation-tasks?periodId=${id}`, `/api/evaluations/worksheet?periodId=${id}`]) await outsider.get(path).expect(403);
+    await outsider.put('/api/evaluations/draft').send(payload(id, 1)).expect(403);
+    const member = await person(1);
+    await member.put('/api/evaluations/draft').send(payload(id, 3)).expect(403);
+    const draft = await member.put('/api/evaluations/draft').send(payload(id, 2)).expect(200);
+    await member.post(`/api/evaluations/${draft.body.evaluation.id}/submit`).expect(200);
+    await admin.post(`/api/admin/periods/${id}/close`).expect(200);
+    await admin.post(`/api/admin/periods/${id}/publish-result`).send({ publish: true }).expect(200);
+    await outsider.get(`/api/my/department-result?periodId=${id}`).expect(403);
+    await outsider.get(`/api/my/person-result?periodId=${id}`).expect(403);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM evaluations WHERE period_id=?').get(id)!.n, 1);
+  });
+  test('开启时固定成员信息、部门和互评组，后续改组、调部门或停用不会改写历史名单', async () => {
+    const group = await admin.post('/api/admin/personnel-groups').send({ name: '历史名单组', memberIds: [1, 2] }).expect(201);
+    const created = await cycle({ personnelGroupIds: [group.body.group.id] }).expect(201); const id = created.body.period.id;
+    await admin.put('/api/admin/users/2').send({ name: '开启前姓名', departmentId: 3 }).expect(200);
+    await admin.post(`/api/admin/periods/${id}/open`).expect(200);
+    await admin.put('/api/admin/personnel-groups/'+group.body.group.id).send({ name: '后来改名的组', memberIds: [3] }).expect(200);
+    await admin.put('/api/admin/users/2').send({ name: '开启后姓名', departmentId: 1, isActive: false }).expect(200);
+    const tasks = tasksForUser(db, id, 1);
+    assert.equal(tasks.length, 1); assert.equal(tasks[0].person.name, '开启前姓名'); assert.equal(tasks[0].person.departmentId, 3);
+    const details = await admin.get(`/api/admin/periods/${id}/items`).expect(200);
+    assert.equal(details.body.period.personnelGroups[0].name, '历史名单组'); assert.equal(details.body.participants.length, 2);
+    await admin.put(`/api/admin/periods/${id}`).send({ participantIds: [1, 3] }).expect(409);
+    await admin.delete('/api/admin/personnel-groups/'+group.body.group.id).expect(200);
+    assert.equal(periodParticipants(db, id).length, 2);
+    const member = await person(1);
+    const saved = await member.put('/api/evaluations/draft').send(payload(id, 2)).expect(200);
+    assert.equal(saved.body.evaluation.person.name, '开启前姓名');
+  });
+  test('开启时为本期名单自动匹配企业微信并逐人推送，重复开启不重复发送', async () => {
+    const created = await cycle({ participantIds: [1, 2] }).expect(201); const id = created.body.period.id;
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM wecom_bindings').get()!.n, 0);
+    const opened = await admin.post(`/api/admin/periods/${id}/open`).expect(200);
+    assert.equal(opened.body.notifications.sent, 2);
+    assert.deepEqual(service.opened.map((message) => message.userId).sort(), ['member.1', 'member.2']);
+    assert.ok(service.opened.every((message) => message.periodId === id && message.remaining === 1));
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM wecom_bindings').get()!.n, 2);
+    await admin.post(`/api/admin/periods/${id}/open`).expect(409);
+    await admin.post(`/api/admin/periods/${id}/notifications/retry`).expect(200);
+    assert.equal(service.opened.length, 2);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM wecom_notifications WHERE period_id=?').get(id)!.n, 2);
+  });
+  test('管理员通知开关控制开启通知、重试与企业微信催办，站内提醒保留且重开不补发旧通知', async () => {
+    assert.deepEqual((await admin.get('/api/admin/settings/notifications').expect(200)).body, { wecomNotificationsEnabled: true, wecomConfigured: true });
+    await request(app).get('/api/admin/settings/notifications').expect(401);
+    const evaluator = await person(1);
+    await evaluator.put('/api/admin/settings/notifications').send({ wecomNotificationsEnabled: false }).expect(403);
+    await evaluator.get('/api/admin/settings/notifications').expect(403);
+    for (const value of ['false', 0, null]) await admin.put('/api/admin/settings/notifications').send({ wecomNotificationsEnabled: value }).expect(400);
+    await admin.put('/api/admin/settings/notifications').send({ wecomNotificationsEnabled: false }).expect(200);
+    const first = await cycle({ participantIds: [1, 2] }).expect(201); const firstId = first.body.period.id;
+    const opened = await admin.post(`/api/admin/periods/${firstId}/open`).expect(200);
+    assert.equal(opened.body.period.status, 'open'); assert.equal(opened.body.notificationsEnabled, false);
+    assert.equal(opened.body.notifications.cancelled, 2); assert.equal(service.opened.length, 0);
+    await admin.post(`/api/admin/periods/${firstId}/notifications/retry`).expect(409);
+    const reminder = await admin.post(`/api/admin/progress/users/1/remind?periodId=${firstId}`).expect(201);
+    assert.equal(reminder.body.wecom.status, 'disabled'); assert.match(reminder.body.wecom.message, /开关已关闭/);
+    assert.equal(service.sent.length, 0); assert.equal(db.prepare('SELECT count(*) AS n FROM reminders').get()!.n, 1);
+    await admin.put('/api/admin/settings/notifications').send({ wecomNotificationsEnabled: true }).expect(200);
+    await dispatchPeriodNotices(db, service); await admin.post(`/api/admin/periods/${firstId}/notifications/retry`).expect(200);
+    assert.equal(service.opened.length, 0);
+    const second = await cycle({ participantIds: [1, 2] }).expect(201);
+    await admin.post(`/api/admin/periods/${second.body.period.id}/open`).expect(200); assert.equal(service.opened.length, 2);
+    await admin.post(`/api/admin/progress/users/1/remind?periodId=${firstId}`).expect(201); assert.equal(service.sent.length, 1);
+  });
+  test('关闭后取消待发送队列，账号查询尚未完成时反复开关也不会发送已经取消的通知', async () => {
+    const first = await cycle({ participantIds: [1, 2] }).expect(201); const id = first.body.period.id;
+    db.prepare("UPDATE periods SET status='open' WHERE id=?").run(id); queuePeriodNotices(db, id, true);
+    let release!: () => void; let entered!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; }); const waiting = new Promise<void>((resolve) => { entered = resolve; });
+    const lookup = service.userIdByMobile.bind(service);
+    service.userIdByMobile = async (mobile) => { entered(); await gate; return lookup(mobile); };
+    const work = dispatchPeriodNotices(db, service, id); await waiting;
+    try {
+      const closed = await admin.put('/api/admin/settings/notifications').send({ wecomNotificationsEnabled: false }).expect(200);
+      assert.equal(closed.body.cancelled, 2);
+      await admin.put('/api/admin/settings/notifications').send({ wecomNotificationsEnabled: true }).expect(200);
+    } finally { release(); await work; }
+    await dispatchPeriodNotices(db, service, id);
+    assert.equal(service.opened.length, 0); assert.equal(notificationSummary(db, id).cancelled, 2);
+    const records = await admin.get(`/api/admin/periods/${id}/notifications`).expect(200);
+    assert.ok(records.body.items.every((item: { error: string }) => item.error.includes('关闭企业微信通知')));
+  });
+  test('通知开关保存在数据库中，服务重启后仍保持关闭', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'cadre-notice-setting-')); let saved: DatabaseSync | undefined;
+    try {
+      saved = openDatabase(join(folder, 'test.db'));
+      const fixture = createApp({ db: saved, wecom: service, serveStatic: false, secureCookies: false });
+      const agent = request.agent(fixture); await agent.post('/api/auth/login/password').send({ phone: ADMIN_PHONE, password: ADMIN_PASSWORD }).expect(200);
+      await agent.put('/api/admin/settings/notifications').send({ wecomNotificationsEnabled: false }).expect(200);
+      saved.close(); saved = openDatabase(join(folder, 'test.db'));
+      assert.equal(wecomNotificationsEnabled(saved), false);
+      queuePeriodNotices(saved, 1, true); await dispatchPeriodNotices(saved, service, 1);
+      assert.equal(notificationSummary(saved, 1).cancelled, 33); assert.equal(service.opened.length, 0);
+    } finally { saved?.close(); rmSync(folder, { recursive: true, force: true }); }
+  });
+  test('通知失败不回滚已开启周期，未匹配者明确提示；修正后仅重试未送达人员', async () => {
+    const created = await cycle({ participantIds: [1, 2] }).expect(201); const id = created.body.period.id;
+    service.mobileUsers.delete(roster[1][2]); service.openedError = new HttpError(502, '企业微信暂时不可用');
+    const opened = await admin.post(`/api/admin/periods/${id}/open`).expect(200);
+    assert.equal(opened.body.period.status, 'open'); assert.equal(opened.body.notifications.failed, 1); assert.equal(opened.body.notifications.unbound, 1);
+    await resolveWecomAccount(db, service, 2);
+    assert.equal(service.lookups.filter((phone) => phone === roster[1][2]).length, 1);
+    await dispatchPeriodNotices(db, service, id);
+    assert.equal(db.prepare("SELECT attempts FROM wecom_notifications WHERE period_id=? AND user_id=1").get(id)!.attempts, 1);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      db.prepare("UPDATE wecom_notifications SET available_at='2000-01-01T00:00:00.000Z' WHERE period_id=? AND status='failed'").run(id);
+      await dispatchPeriodNotices(db, service, id);
+    }
+    db.prepare("UPDATE wecom_notifications SET status='sending',updated_at='2000-01-01T00:00:00.000Z' WHERE period_id=? AND user_id=1").run(id);
+    await dispatchPeriodNotices(db, service, id);
+    const exhausted = db.prepare('SELECT attempts,status FROM wecom_notifications WHERE period_id=? AND user_id=1').get(id)!;
+    assert.equal(exhausted.attempts, 3); assert.equal(exhausted.status, 'failed');
+    const detail = await admin.get(`/api/admin/periods/${id}/notifications`).expect(200); assert.equal(detail.body.items.length, 2);
+    service.mobileUsers.set(roster[1][2], 'member.2'); service.openedError = undefined;
+    const retried = await admin.post(`/api/admin/periods/${id}/notifications/retry`).expect(200);
+    assert.equal(retried.body.notifications.sent, 2); assert.equal(service.opened.length, 2);
+    await admin.post(`/api/admin/periods/${id}/notifications/retry`).expect(200); assert.equal(service.opened.length, 2);
+  });
+  test('草稿与关闭周期不会发消息，停止企业微信时仍可开启并查看未发送状态', async () => {
+    const disabled = createApp({ db, wecom: false, serveStatic: false, secureCookies: false });
+    const agent = request.agent(disabled); await agent.post('/api/auth/login/password').send({ phone: ADMIN_PHONE, password: ADMIN_PASSWORD }).expect(200);
+    const created = await cycle({ participantIds: [1, 2] }).expect(201); const id = created.body.period.id;
+    assert.equal(service.opened.length, 0);
+    const opened = await agent.post(`/api/admin/periods/${id}/open`).expect(200);
+    assert.equal(opened.body.notifications.disabled, 2);
+    await agent.post(`/api/admin/periods/${id}/close`).expect(200);
+    db.prepare("UPDATE wecom_notifications SET status='pending'").run();
+    await dispatchPeriodNotices(db, service, id); assert.equal(service.opened.length, 0); assert.equal(notificationSummary(db, id).cancelled, 2);
+    await admin.post(`/api/admin/periods/${id}/notifications/retry`).expect(409);
+  });
+  test('提交开启状态后进程中断，重启仍能恢复待发送通知且不会修改本期名单', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'cadre-notice-restart-')); let saved: DatabaseSync | undefined;
+    try {
+      saved = openDatabase(join(folder, 'test.db'));
+      transaction(saved, () => { queuePeriodNotices(saved!, 1, true); });
+      saved.close(); saved = openDatabase(join(folder, 'test.db'));
+      assert.equal(periodParticipants(saved, 1).length, 33);
+      await Promise.all([dispatchPeriodNotices(saved, service, 1), dispatchPeriodNotices(saved, service, 1)]);
+      assert.equal(notificationSummary(saved, 1).sent, 33);
+      assert.equal(service.opened.length, 33);
+      await dispatchPeriodNotices(saved, service, 1); assert.equal(service.opened.length, 33);
+    } finally { saved?.close(); rmSync(folder, { recursive: true, force: true }); }
+  });
+});

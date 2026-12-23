@@ -42,7 +42,7 @@ export default function AdminShell() {
   useEffect(() => { void reloadPeriods(); }, [reloadPeriods]);
   const period = periods.find((item) => item.id === periodId) || null;
   const value = useMemo(() => ({ period, periodId, setPeriodId, periods, reloadPeriods }), [period, periodId, periods, reloadPeriods]);
-  async function signOut() { try { await logout(); navigate('/login', { replace: true }); } catch { toast('退出失败，请重试', 'error'); } }
+  async function signOut() { try { await logout(); navigate('/login?manual=1', { replace: true }); } catch { toast('退出失败，请重试', 'error'); } }
   const links = [
     { to: '/admin', label: '工作台', icon: LayoutDashboard, end: true },
     { to: '/admin/periods', label: '周期与评分', icon: CalendarDays },

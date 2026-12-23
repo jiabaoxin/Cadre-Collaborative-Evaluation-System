@@ -37,6 +37,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
+    // Protected routes may redirect before the caller's navigation finishes.
+    // Preserve the explicit logout intent across that redirect.
+    try { window.sessionStorage.setItem('cadre.manualLogout', '1'); } catch { /* Storage may be unavailable in an embedded browser. */ }
     try { await request('/api/auth/logout', { method: 'POST' }); }
     finally { setUser(null); }
   }, []);

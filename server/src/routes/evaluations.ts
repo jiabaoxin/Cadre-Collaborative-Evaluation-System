@@ -6,6 +6,7 @@ import { requireAuth, requireEvaluator } from '../auth.js';
 import { evaluationGroupByPath, evaluationPersonById, groupAsDepartment, groupPathForUser, periodById, periodItems, rounded, tasksForUser, toPeriod } from '../domain.js';
 import { transaction } from '../db.js';
 import { bodyObject, fail, HttpError, now, requiredId, text } from '../http.js';
+import { participantPerson } from '../participants.js';
 
 const levelKeys = new Set<string>(LEVELS.map((level) => level.key));
 
@@ -23,7 +24,7 @@ export function getEvaluation(db: DatabaseSync, id: number): EvaluationView {
       departmentName: String(row.target_name), departmentPath: String(row.target_path), company: String(row.target_company),
       groupPath: targetGroupPath, groupName: targetGroupPath.split('/').at(-1) ?? targetGroupPath };
   } else {
-    const current = evaluationPersonById(db, Number(row.target_user_id));
+    const current = evaluationPersonById(db, Number(row.target_user_id), false, periodId);
     person = { ...current, departmentId: Number(row.target_department_id), departmentName: String(row.target_name),
       departmentPath: String(row.target_path), company: String(row.target_company), groupPath: targetGroupPath,
       groupName: targetGroupPath.split('/').at(-1) ?? targetGroupPath };
@@ -39,7 +40,7 @@ export function getEvaluation(db: DatabaseSync, id: number): EvaluationView {
   });
   return {
     id, periodId, targetUserId: Number(row.target_user_id ?? 0), evaluatorName: String(row.evaluator_name), person,
-    group: evaluationGroupByPath(db, targetGroupPath), period, status: row.status as EvaluationView['status'], scores,
+    group: evaluationGroupByPath(db, targetGroupPath, periodId), period, status: row.status as EvaluationView['status'], scores,
     reason: String(row.reason), positive: String(row.positive), improvement: String(row.improvement), suggestion: String(row.suggestion),
     totalScore: rounded(scores.reduce((sum, score) => sum + (score.score ?? 0), 0)),
     submittedAt: row.submitted_at == null ? null : String(row.submitted_at), updatedAt: String(row.updated_at),
@@ -73,6 +74,7 @@ function payload(reqBody: unknown): EvaluationPayload {
 /** 一次性返回某评价人在某周期下的全部被评人及其当前评分/说明，用于整表评价页面。 */
 export function buildWorksheet(db: DatabaseSync, periodId: number, evaluatorId: number): WorksheetData {
   const period = periodById(db, periodId);
+  if (period.status === 'draft') fail(404, '该评价周期尚未开放');
   const items = periodItems(db, periodId);
   const tasks = tasksForUser(db, periodId, evaluatorId);
   const evaluationRows = db.prepare(`SELECT id, target_user_id, status, positive, improvement, suggestion, return_reason, submitted_at, updated_at
@@ -128,8 +130,8 @@ function saveDraft(db: DatabaseSync, evaluatorId: number, input: EvaluationPaylo
   const period = periodById(db, input.periodId);
   if (period.status !== 'open') fail(409, '当前周期未开放，不能保存草稿');
   if (input.targetUserId === evaluatorId) fail(403, '不能评价本人');
-  const target = evaluationPersonById(db, input.targetUserId, true);
-  const evaluatorGroup = groupPathForUser(db, evaluatorId);
+  const target = evaluationPersonById(db, input.targetUserId, false, input.periodId);
+  const evaluatorGroup = groupPathForUser(db, evaluatorId, input.periodId);
   if (target.groupPath === evaluatorGroup) fail(403, '同一互评组内人员不互评');
   const items = periodItems(db, input.periodId);
   const itemMap = new Map(items.map((item) => [item.code, item]));
@@ -179,8 +181,8 @@ function submitRecord(db: DatabaseSync, evaluatorId: number, id: number): void {
     const period = periodById(db, Number(row.period_id));
     if (period.status !== 'open') fail(409, '当前周期已关闭或未开放');
     if (row.target_user_id == null) fail(409, '历史评价未关联被评价人，不能提交');
-    const target = evaluationPersonById(db, Number(row.target_user_id), true);
-    if (target.id === evaluatorId || target.groupPath === groupPathForUser(db, evaluatorId)) fail(403, '本人及同一互评组内人员不能互评');
+    const target = evaluationPersonById(db, Number(row.target_user_id), false, period.id);
+    if (target.id === evaluatorId || target.groupPath === groupPathForUser(db, evaluatorId, period.id)) fail(403, '本人及同一互评组内人员不能互评');
     const scores = db.prepare('SELECT item_code, level, comment FROM evaluation_scores WHERE evaluation_id = ?').all(id) as unknown as Array<{ item_code: string; level: string | null; comment: string }>;
     const items = periodItems(db, period.id); const scoreMap = new Map(scores.map((score) => [score.item_code, score]));
     const missing = items.filter((item) => {
@@ -214,7 +216,7 @@ function aggregateResult(db: DatabaseSync, period: Period, scope: 'department' |
     .all(period.id, value) as unknown as Array<{ item_code: string; average: number }>;
   const averageMap = new Map(averages.map((item) => [item.item_code, item.average]));
   const snapshotItems = periodItems(db, period.id);
-  const group = evaluationGroupByPath(db, groupPath);
+  const group = evaluationGroupByPath(db, groupPath, period.id);
   const result: MyDepartmentResult & { count: number; department: ReturnType<typeof groupAsDepartment> } = {
     period, scope, group, ...(person ? { person } : {}), department: groupAsDepartment(group),
     evaluationCount: Number(totals.count), count: Number(totals.count),
@@ -228,18 +230,24 @@ function aggregateResult(db: DatabaseSync, period: Period, scope: 'department' |
 export function createEvaluationRouter(db: DatabaseSync) {
   const router = Router();
 
-  router.get('/periods', requireAuth, (_req, res) => {
-    const open = db.prepare("SELECT * FROM periods WHERE status = 'open' ORDER BY end_at ASC, id DESC").all() as unknown as Array<Record<string, unknown>>;
-    const closed = db.prepare("SELECT * FROM periods WHERE status = 'closed' ORDER BY end_at DESC, id DESC").all() as unknown as Array<Record<string, unknown>>;
+  router.get('/periods', requireAuth, (req, res) => {
+    if (req.user!.role === 'visitor') fail(403, '当前账号尚未加入干部人员名单');
+    const scope = req.user!.role === 'admin' ? '' : 'AND EXISTS(SELECT 1 FROM period_participants p WHERE p.period_id=periods.id AND p.user_id=?)';
+    const args = req.user!.role === 'admin' ? [] : [req.user!.id];
+    const open = db.prepare(`SELECT * FROM periods WHERE status = 'open' ${scope} ORDER BY end_at ASC, id DESC`).all(...args) as unknown as Array<Record<string, unknown>>;
+    const closed = db.prepare(`SELECT * FROM periods WHERE status = 'closed' ${scope} ORDER BY end_at DESC, id DESC`).all(...args) as unknown as Array<Record<string, unknown>>;
     const items = [...open, ...closed].map(toPeriod);
     res.json({ items, periods: items });
   });
 
-  router.get('/periods/current', requireAuth, (_req, res) => {
+  router.get('/periods/current', requireAuth, (req, res) => {
+    if (req.user!.role === 'visitor') fail(403, '当前账号尚未加入干部人员名单');
+    const scope = req.user!.role === 'admin' ? '' : 'AND EXISTS(SELECT 1 FROM period_participants p WHERE p.period_id=periods.id AND p.user_id=?)';
     const row = db.prepare(`SELECT * FROM periods WHERE status IN ('open', 'closed')
+      ${scope}
       ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END,
         CASE WHEN status = 'open' THEN end_at ELSE NULL END ASC,
-        CASE WHEN status = 'closed' THEN end_at ELSE NULL END DESC, id DESC LIMIT 1`).get() as Record<string, unknown> | undefined;
+        CASE WHEN status = 'closed' THEN end_at ELSE NULL END DESC, id DESC LIMIT 1`).get(...(req.user!.role === 'admin' ? [] : [req.user!.id])) as Record<string, unknown> | undefined;
     if (!row) fail(404, '当前没有可查看的评价周期');
     const period = periodById(db, Number(row.id));
     res.json({ period, items: periodItems(db, period.id) });
@@ -249,11 +257,12 @@ export function createEvaluationRouter(db: DatabaseSync) {
     let periodId: number;
     if (req.query.periodId) periodId = requiredId(String(req.query.periodId), '周期ID');
     else {
-      const current = db.prepare("SELECT id FROM periods WHERE status = 'open' ORDER BY id DESC LIMIT 1").get() as { id: number } | undefined;
+      const current = db.prepare("SELECT id FROM periods WHERE status = 'open' AND EXISTS(SELECT 1 FROM period_participants p WHERE p.period_id=periods.id AND p.user_id=?) ORDER BY end_at ASC,id DESC LIMIT 1").get(req.user!.id) as { id: number } | undefined;
       if (!current) fail(404, '当前没有开放的评价周期');
       periodId = Number(current.id);
     }
     const period = periodById(db, periodId);
+    if (period.status === 'draft') fail(404, '该评价周期尚未开放');
     let tasks = tasksForUser(db, periodId, req.user!.id);
     const company = String(req.query.company ?? '').trim();
     const search = String(req.query.search ?? '').trim().toLowerCase();
@@ -344,6 +353,7 @@ export function createEvaluationRouter(db: DatabaseSync) {
   });
 
   router.get('/evaluations/:id', requireAuth, (req, res) => {
+    if (req.user!.role === 'visitor') fail(403, '当前账号暂无评价权限');
     const id = requiredId(String(req.params.id)); const evaluation = getEvaluation(db, id);
     const owner = db.prepare('SELECT evaluator_id FROM evaluations WHERE id = ?').get(id) as { evaluator_id: number };
     if (req.user!.role !== 'admin' && Number(owner.evaluator_id) !== req.user!.id) fail(403, '只能查看本人填写的评价表');
@@ -359,7 +369,7 @@ export function createEvaluationRouter(db: DatabaseSync) {
   router.get('/my/department-result', requireEvaluator, (req, res) => {
     const periodId = requiredId(String(req.query.periodId ?? ''), '周期ID'); const period = periodById(db, periodId);
     if (period.status !== 'closed' || !period.resultPublishedAt) fail(404, '该周期结果尚未发布');
-    const groupPath = groupPathForUser(db, req.user!.id);
+    const groupPath = groupPathForUser(db, req.user!.id, periodId);
     const result = aggregateResult(db, period, 'department', groupPath);
     res.json({ ...result, result });
   });
@@ -367,7 +377,7 @@ export function createEvaluationRouter(db: DatabaseSync) {
   router.get('/my/person-result', requireEvaluator, (req, res) => {
     const periodId = requiredId(String(req.query.periodId ?? ''), '周期ID'); const period = periodById(db, periodId);
     if (period.status !== 'closed' || !period.resultPublishedAt) fail(404, '该周期结果尚未发布');
-    const person = evaluationPersonById(db, req.user!.id);
+    const person = evaluationPersonById(db, req.user!.id, false, periodId);
     const result = aggregateResult(db, period, 'person', person.groupPath, person);
     res.json({ ...result, result });
   });

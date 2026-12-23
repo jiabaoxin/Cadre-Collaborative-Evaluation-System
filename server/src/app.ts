@@ -11,6 +11,10 @@ import { HttpError } from './http.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createEvaluationRouter } from './routes/evaluations.js';
 import { createAdminRouter } from './routes/admin.js';
+import { createWecomRouter } from './routes/wecom.js';
+import { wecomFromEnvironment } from './wecom.js';
+import type { WecomService } from './wecom.js';
+import { createPersonnelGroupsRouter } from './routes/personnelGroups.js';
 
 export interface AppOptions {
   db?: DatabaseSync;
@@ -18,6 +22,7 @@ export interface AppOptions {
   serveStatic?: boolean;
   secureCookies?: boolean;
   sessionDays?: number;
+  wecom?: WecomService | false;
 }
 
 function staticDirectory(): string | null {
@@ -33,10 +38,12 @@ function staticDirectory(): string | null {
 export function createApp(options: AppOptions = {}) {
   const db = options.db ?? openDatabase(options.databasePath ?? ':memory:');
   const app = express();
+  const wecom = options.wecom === false ? undefined : options.wecom ?? wecomFromEnvironment();
   app.disable('x-powered-by');
   app.set('db', db);
   app.set('secureCookies', options.secureCookies ?? (process.env.COOKIE_SECURE ? process.env.COOKIE_SECURE === 'true' : process.env.NODE_ENV === 'production'));
   app.set('sessionDays', options.sessionDays ?? Number(process.env.SESSION_DAYS ?? 7));
+  app.set('wecom', wecom);
   app.locals.db = db;
   app.locals.ownsDatabase = !options.db;
 
@@ -58,7 +65,9 @@ export function createApp(options: AppOptions = {}) {
 
   app.get('/api/health', (_req, res) => res.json({ ok: true }));
   app.use('/api', createAuthRouter(db, app));
+  app.use('/api', createWecomRouter(db, wecom));
   app.use('/api', createEvaluationRouter(db));
+  app.use('/api/admin', createPersonnelGroupsRouter(db));
   app.use('/api/admin', createAdminRouter(db));
   app.use('/api', (_req, res) => res.status(404).json({ error: '接口不存在' }));
 

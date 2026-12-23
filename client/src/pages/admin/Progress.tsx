@@ -50,8 +50,8 @@ export default function Progress() {
     if (!target.userId || !periodId || remindingId !== null) return;
     setRemindingId(target.userId);
     try {
-      const result = await request<{ reminder: { createdAt: string } }>(`/api/admin/progress/users/${target.userId}/remind${queryString({ periodId })}`, { method: 'POST' });
-      toast(`已向 ${target.name} 发送催办提醒`);
+      const result = await request<{ reminder: { createdAt: string }; wecom?: { status: string; message: string } }>(`/api/admin/progress/users/${target.userId}/remind${queryString({ periodId })}`, { method: 'POST' });
+      toast(result.wecom?.message || `已向 ${target.name} 发送催办提醒`, result.wecom?.status === 'failed' || result.wecom?.status === 'unbound' ? 'info' : 'success');
       setData((current) => ({ ...current, items: current.items.map((item) => item.userId === target.userId
         ? { ...item, remindCount: (item.remindCount ?? 0) + 1, lastRemindedAt: result.reminder.createdAt } : item) }));
     } catch (err) { toast(errorMessage(err), 'error'); }

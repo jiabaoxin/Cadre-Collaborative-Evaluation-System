@@ -22,6 +22,6 @@ export default defineConfig({
     url: `${baseURL}/api/health`,
     reuseExistingServer: false,
     timeout: 120_000,
-    env: { DATABASE_PATH: 'data/e2e.db', DEMO_SMS: 'true', PORT: port },
+    env: { DATABASE_PATH: 'data/e2e.db', WECOM_ENABLED: 'false', PORT: port },
   },
 });

@@ -1,7 +1,9 @@
-export type Role = 'admin' | 'evaluator';
+export type Role = 'admin' | 'evaluator' | 'visitor';
 export type LevelKey = 'excellent' | 'good' | 'average' | 'poor';
 export type PeriodStatus = 'draft' | 'open' | 'closed';
 export type EvaluationStatus = 'not_started' | 'draft' | 'submitted';
+
+export interface NotificationSettings { wecomNotificationsEnabled: boolean; wecomConfigured: boolean }
 
 export const LEVELS: Array<{ key: LevelKey; label: string; defaultScore: number }> = [
   { key: 'excellent', label: '优秀', defaultScore: 3 },
@@ -20,6 +22,21 @@ export interface AuthUser {
   departmentPath: string | null;
   company: string | null;
   position: string | null;
+  wecomUserId?: string | null;
+}
+
+export interface PersonnelGroup {
+  id: number;
+  name: string;
+  description: string;
+  isActive: boolean;
+  memberIds: number[];
+  memberCount: number;
+}
+
+export interface PeriodParticipant extends EvaluationPerson {
+  phone: string;
+  sortOrder: number;
 }
 
 export interface Leader {
@@ -49,6 +66,8 @@ export interface Period {
   resultPublishedAt: string | null;
   scores: Record<LevelKey, number>;
   createdAt?: string;
+  participantCount?: number;
+  personnelGroups?: Array<{ id: number; name: string }>;
 }
 
 export interface EvaluationItem {

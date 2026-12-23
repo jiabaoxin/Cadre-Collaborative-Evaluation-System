@@ -40,7 +40,7 @@ export default function AppShell() {
   const period = periods.find((item) => item.id === selectedPeriodId) || null;
   const periodSearch = selectedPeriodId ? `?periodId=${selectedPeriodId}` : '';
   async function signOut() {
-    try { await logout(); navigate('/login', { replace: true }); }
+    try { await logout(); navigate('/login?manual=1', { replace: true }); }
     catch { toast('退出失败，请重试', 'error'); }
   }
   const links = [

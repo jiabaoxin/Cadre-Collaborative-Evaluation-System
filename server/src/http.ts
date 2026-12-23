@@ -50,7 +50,7 @@ export function now(): string {
 export function audit(db: DatabaseSync, req: Request, action: string, entityType = '', entityId: string | number = '', metadata: unknown = {}): void {
   db.prepare(`INSERT INTO audit_logs
     (actor_user_id, action, entity_type, entity_id, metadata_json, ip, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-    .run(req.user?.id ?? null, action, entityType, String(entityId), JSON.stringify(metadata), req.ip ?? '', now());
+    .run(req.user?.role === 'visitor' ? null : req.user?.id ?? null, action, entityType, String(entityId), JSON.stringify(metadata), req.ip ?? '', now());
 }
 
 export function pageParams(query: Request['query'], defaults = { pageSize: 20, allowed: [15, 20] }) {

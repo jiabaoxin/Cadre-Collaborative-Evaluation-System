@@ -1,10 +1,8 @@
 import { Router } from 'express';
-import type { Request, Response } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
-import { requireAuth, SESSION_COOKIE } from '../auth.js';
-import { userById } from '../domain.js';
+import { requireAuth, SESSION_COOKIE, startSession } from '../auth.js';
 import { audit, bodyObject, fail, now, phone, text } from '../http.js';
-import { hashPassword, hashToken, randomToken, verifyPassword } from '../security.js';
+import { hashPassword, verifyPassword } from '../security.js';
 
 interface AppLike { get(name: string): unknown }
 interface Bucket { start: number; count: number }
@@ -22,23 +20,7 @@ function limited(key: string, limit: number, windowMs: number): boolean {
 
 export function createAuthRouter(db: DatabaseSync, app: AppLike) {
   const router = Router();
-  const sessionDays = Number(app.get('sessionDays')) || 7;
   const secureCookies = Boolean(app.get('secureCookies'));
-
-  function startSession(req: Request, res: Response, userId: number): void {
-    const token = randomToken();
-    const sessionId = hashToken(token);
-    const createdAt = now();
-    const expiresAt = new Date(Date.now() + sessionDays * 86_400_000).toISOString();
-    db.prepare('INSERT INTO sessions (id, user_id, expires_at, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?)')
-      .run(sessionId, userId, expiresAt, createdAt, createdAt);
-    res.cookie(SESSION_COOKIE, token, {
-      httpOnly: true, sameSite: 'lax', secure: secureCookies, path: '/', maxAge: sessionDays * 86_400_000,
-    });
-    req.sessionId = sessionId;
-    req.user = userById(db, userId) ?? undefined;
-    db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(createdAt);
-  }
 
   router.post('/auth/login/password', (req, res) => {
     const body = bodyObject(req);
@@ -56,13 +38,14 @@ export function createAuthRouter(db: DatabaseSync, app: AppLike) {
       fail(401, '手机号或密码不正确');
     }
     buckets.delete(passwordKey);
-    startSession(req, res, row.id);
+    startSession(db, req, res, row.id);
     audit(db, req, '密码登录成功', 'user', row.id);
     res.json({ user: req.user });
   });
 
   router.post('/auth/logout', (req, res) => {
     if (req.sessionId) db.prepare('DELETE FROM sessions WHERE id = ?').run(req.sessionId);
+    if (req.sessionId) db.prepare('DELETE FROM wecom_member_sessions WHERE id = ?').run(req.sessionId);
     res.clearCookie(SESSION_COOKIE, { httpOnly: true, sameSite: 'lax', secure: secureCookies, path: '/' });
     res.json({ message: '已退出登录' });
   });
@@ -70,6 +53,7 @@ export function createAuthRouter(db: DatabaseSync, app: AppLike) {
   router.get('/me', requireAuth, (req, res) => res.json({ user: req.user }));
 
   router.post('/me/password', requireAuth, (req, res) => {
+    if (req.user!.role === 'visitor') fail(403, '企业微信成员请通过企业微信管理自己的登录凭证');
     const body = bodyObject(req);
     const oldPassword = text(body.oldPassword ?? body.currentPassword, '原密码', { required: true });
     const newPassword = text(body.newPassword, '新密码', { required: true });

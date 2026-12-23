@@ -1,12 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { AuthUser, Department, EvaluationGroup, EvaluationItem, EvaluationPerson, EvaluationTask, Period, PeriodStatus } from '@cadre/shared';
 import { fail } from './http.js';
+import { participantPerson, periodParticipants } from './participants.js';
 
 export type DepartmentWithGroup = Department & { evaluationGroupPath: string };
 
 export function toUser(row: Record<string, unknown>): AuthUser {
   return {
-    id: Number(row.id), name: String(row.name), phone: String(row.phone), role: row.role as AuthUser['role'],
+    id: Number(row.id), name: String(row.name), phone: row.directory_mobile == null ? (String(row.phone).startsWith('wecom:') ? '' : String(row.phone)) : String(row.directory_mobile), role: row.role as AuthUser['role'],
     departmentId: row.department_id == null ? null : Number(row.department_id),
     departmentName: row.department_name == null ? null : String(row.department_name),
     departmentPath: row.department_path == null ? null : String(row.department_path),
@@ -15,8 +16,9 @@ export function toUser(row: Record<string, unknown>): AuthUser {
 }
 
 export function userById(db: DatabaseSync, id: number): AuthUser | null {
-  const row = db.prepare(`SELECT u.*, d.name AS department_name, d.full_path AS department_path, d.company
-    FROM users u LEFT JOIN departments d ON d.id = u.department_id WHERE u.id = ?`).get(id) as Record<string, unknown> | undefined;
+  const row = db.prepare(`SELECT u.*, d.name AS department_name, d.full_path AS department_path, d.company, wd.mobile AS directory_mobile
+    FROM users u LEFT JOIN departments d ON d.id = u.department_id LEFT JOIN wecom_bindings wb ON wb.user_id=u.id
+    LEFT JOIN wecom_directory wd ON wd.corp_id=wb.corp_id AND wd.wecom_user_id=wb.wecom_user_id COLLATE NOCASE WHERE u.id = ?`).get(id) as Record<string, unknown> | undefined;
   return row ? toUser(row) : null;
 }
 
@@ -26,6 +28,7 @@ export function toPeriod(row: Record<string, unknown>): Period {
     startAt: String(row.start_at), endAt: String(row.end_at), status: String(row.status) as PeriodStatus,
     resultPublishedAt: row.result_published_at == null ? null : String(row.result_published_at),
     scores: JSON.parse(String(row.scores_json)), createdAt: String(row.created_at),
+    participantCount: Number(row.participant_count ?? 0), personnelGroups: JSON.parse(String(row.personnel_groups_json ?? '[]')),
   };
 }
 
@@ -65,7 +68,8 @@ export function listDepartments(db: DatabaseSync, activeOnly = false): Departmen
   return rows.map((row) => toDepartment(db, row));
 }
 
-export function groupPathForUser(db: DatabaseSync, userId: number): string {
+export function groupPathForUser(db: DatabaseSync, userId: number, periodId?: number): string {
+  if (periodId !== undefined) return participantPerson(db, periodId, userId).groupPath;
   const row = db.prepare(`SELECT COALESCE(NULLIF(d.evaluation_group_path, ''), d.full_path) AS group_path
     FROM users u JOIN departments d ON d.id = u.department_id WHERE u.id = ? AND u.role = 'evaluator'`)
     .get(userId) as { group_path: string } | undefined;
@@ -73,7 +77,8 @@ export function groupPathForUser(db: DatabaseSync, userId: number): string {
   return String(row.group_path);
 }
 
-export function evaluationPersonById(db: DatabaseSync, id: number, activeOnly = false): EvaluationPerson {
+export function evaluationPersonById(db: DatabaseSync, id: number, activeOnly = false, periodId?: number): EvaluationPerson {
+  if (periodId !== undefined) return participantPerson(db, periodId, id);
   const row = db.prepare(`SELECT u.id, u.name, u.position, u.department_id, d.name AS department_name,
       d.full_path AS department_path, d.company, COALESCE(NULLIF(d.evaluation_group_path, ''), d.full_path) AS group_path
     FROM users u JOIN departments d ON d.id = u.department_id
@@ -88,14 +93,17 @@ export function evaluationPersonById(db: DatabaseSync, id: number, activeOnly = 
   };
 }
 
-export function evaluationGroupByPath(db: DatabaseSync, path: string): EvaluationGroup {
+export function evaluationGroupByPath(db: DatabaseSync, path: string, periodId?: number): EvaluationGroup {
+  if (periodId !== undefined) return { key: path, name: path.split('/').at(-1) ?? path, company: path.split('/')[0] ?? '', fullPath: path,
+    leaders: periodParticipants(db, periodId).filter((person) => person.groupPath === path).map((person) => ({ id: person.id, name: person.name, position: person.position })) };
   const leaders = db.prepare(`SELECT u.id, u.name, u.position FROM users u JOIN departments d ON d.id = u.department_id
     WHERE COALESCE(NULLIF(d.evaluation_group_path, ''), d.full_path) = ? AND u.role = 'evaluator' AND u.is_active = 1 AND d.is_active = 1
     ORDER BY u.id`).all(path) as unknown as EvaluationGroup['leaders'];
   return { key: path, name: path.split('/').at(-1) ?? path, company: path.split('/')[0] ?? '', fullPath: path, leaders };
 }
 
-export function listEvaluationGroups(db: DatabaseSync): EvaluationGroup[] {
+export function listEvaluationGroups(db: DatabaseSync, periodId?: number): EvaluationGroup[] {
+  if (periodId !== undefined) return [...new Set(periodParticipants(db, periodId).map((person) => person.groupPath))].map((path) => evaluationGroupByPath(db, path, periodId));
   const rows = db.prepare(`SELECT COALESCE(NULLIF(d.evaluation_group_path, ''), d.full_path) AS group_path, MIN(d.sort_order) AS sort_order
     FROM departments d WHERE d.is_active = 1 AND EXISTS (
       SELECT 1 FROM users u WHERE u.department_id = d.id AND u.role = 'evaluator' AND u.is_active = 1)
@@ -109,22 +117,27 @@ export function groupAsDepartment(group: EvaluationGroup): Department {
 }
 
 export function tasksForUser(db: DatabaseSync, periodId: number, userId: number): EvaluationTask[] {
-  const user = userById(db, userId);
-  if (!user || user.role !== 'evaluator' || !user.departmentId) fail(404, '评价人不存在');
-  const evaluatorGroup = groupPathForUser(db, userId);
-  const rows = db.prepare(`SELECT u.id AS target_user_id, e.id AS evaluation_id, e.status AS evaluation_status,
+  const roster = periodParticipants(db, periodId);
+  const evaluator = roster.find((person) => person.id === userId);
+  if (!evaluator) fail(403, '您不在本期参与名单中');
+  const evaluatorGroup = evaluator.groupPath;
+  const people = new Map(roster.map(({ phone: _phone, sortOrder: _sortOrder, ...person }) => [person.id, person]));
+  const groups = new Map([...new Set(roster.map((person) => person.groupPath))].map((path) => [path, {
+    key: path, name: path.split('/').at(-1) ?? path, company: path.split('/')[0] ?? '', fullPath: path,
+    leaders: roster.filter((person) => person.groupPath === path).map((person) => ({ id: person.id, name: person.name, position: person.position })),
+  }]));
+  const rows = db.prepare(`SELECT p.user_id AS target_user_id, e.id AS evaluation_id, e.status AS evaluation_status,
       e.updated_at AS evaluation_updated_at,
       (SELECT CASE WHEN e.status = 'submitted' THEN SUM(s.score) ELSE NULL END FROM evaluation_scores s WHERE s.evaluation_id = e.id) AS total_score
-    FROM users u JOIN departments d ON d.id = u.department_id
-    LEFT JOIN evaluations e ON e.target_user_id = u.id AND e.period_id = ? AND e.evaluator_id = ?
-    WHERE u.role = 'evaluator' AND u.is_active = 1 AND d.is_active = 1
-      AND COALESCE(NULLIF(d.evaluation_group_path, ''), d.full_path) != ?
-    ORDER BY d.sort_order, d.id, u.id`).all(periodId, userId, evaluatorGroup) as unknown as Array<Record<string, unknown>>;
+    FROM period_participants p
+    LEFT JOIN evaluations e ON e.target_user_id = p.user_id AND e.period_id = ? AND e.evaluator_id = ?
+    WHERE p.period_id = ? AND p.user_id != ? AND p.group_path != ?
+    ORDER BY p.sort_order, p.department_id, p.user_id`).all(periodId, userId, periodId, userId, evaluatorGroup) as unknown as Array<Record<string, unknown>>;
   return rows.map((row) => {
     const targetUserId = Number(row.target_user_id);
-    const person = evaluationPersonById(db, targetUserId, true);
+    const person = people.get(targetUserId)!;
     return {
-      periodId, targetUserId, person, group: evaluationGroupByPath(db, person.groupPath),
+      periodId, targetUserId, person, group: groups.get(person.groupPath)!,
       evaluationId: row.evaluation_id == null ? null : Number(row.evaluation_id),
       status: row.evaluation_status == null ? 'not_started' : String(row.evaluation_status) as EvaluationTask['status'],
       totalScore: row.total_score == null ? null : Number(row.total_score),

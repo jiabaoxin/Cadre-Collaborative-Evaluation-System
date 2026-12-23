@@ -2,6 +2,8 @@ import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { evaluationGroupPath, seedDatabase } from './seed.js';
+import { initializePersonnel } from './participants.js';
+import { initializeWecomDirectory } from './wecomDirectory.js';
 
 const baseSchema = `
 CREATE TABLE IF NOT EXISTS departments (
@@ -60,6 +62,43 @@ CREATE TABLE IF NOT EXISTS sessions (
   last_seen_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+CREATE TABLE IF NOT EXISTS wecom_bindings (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  corp_id TEXT NOT NULL,
+  wecom_user_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(corp_id, wecom_user_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS wecom_binding_identity ON wecom_bindings(corp_id,wecom_user_id COLLATE NOCASE);
+CREATE TABLE IF NOT EXISTS wecom_login_tickets (
+  id TEXT PRIMARY KEY,
+  corp_id TEXT NOT NULL,
+  wecom_user_id TEXT,
+  return_to TEXT NOT NULL DEFAULT '/',
+  expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS wecom_ticket_expiry ON wecom_login_tickets(expires_at);
+CREATE TABLE IF NOT EXISTS wecom_members (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, corp_id TEXT NOT NULL, wecom_user_id TEXT NOT NULL COLLATE NOCASE,
+  name TEXT NOT NULL, mobile TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL,
+  UNIQUE(corp_id,wecom_user_id)
+);
+CREATE TABLE IF NOT EXISTS wecom_member_sessions (
+  id TEXT PRIMARY KEY, member_id INTEGER NOT NULL REFERENCES wecom_members(id) ON DELETE CASCADE,
+  expires_at TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS wecom_member_session_expiry ON wecom_member_sessions(expires_at);
+CREATE TABLE IF NOT EXISTS wecom_unmatched_mobiles (
+  corp_id TEXT NOT NULL, phone TEXT NOT NULL, retry_after TEXT NOT NULL, PRIMARY KEY(corp_id,phone)
+);
+CREATE TABLE IF NOT EXISTS wecom_notifications (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, period_id INTEGER NOT NULL REFERENCES periods(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, kind TEXT NOT NULL DEFAULT 'period_open',
+  status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
+  available_at TEXT NOT NULL, updated_at TEXT NOT NULL, sent_at TEXT,
+  UNIQUE(period_id,user_id,kind)
+);
+CREATE INDEX IF NOT EXISTS wecom_notice_queue ON wecom_notifications(status,available_at);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS audit_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -201,6 +240,8 @@ export function openDatabase(filename: string): DatabaseSync {
   migrateEvaluations(db);
   db.exec(evaluationIndexes);
   seedDatabase(db);
+  initializeWecomDirectory(db);
+  initializePersonnel(db);
   return db;
 }
 

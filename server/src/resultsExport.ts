@@ -136,12 +136,10 @@ export function buildResultsWorkbook(db: DatabaseSync, period: Period): { workbo
   const items = periodItems(db, period.id);
   const maxTotal = period.scores.excellent * items.length;
 
-  const directoryRows = db.prepare(`SELECT u.id, u.name, u.position, u.role, u.is_active, u.department_id,
-      d.full_path AS department_path, d.sort_order, d.is_active AS department_active,
-      COALESCE(NULLIF(d.evaluation_group_path, ''), d.full_path) AS group_path
-    FROM users u LEFT JOIN departments d ON d.id = u.department_id
-    ORDER BY CASE WHEN d.sort_order IS NULL THEN 1 ELSE 0 END, d.sort_order, d.id, u.id`)
-    .all() as unknown as Array<Record<string, unknown>>;
+  const directoryRows = db.prepare(`SELECT user_id AS id,name,position,'evaluator' AS role,1 AS is_active,department_id,
+      department_path,sort_order,1 AS department_active,group_path
+    FROM period_participants WHERE period_id=? ORDER BY sort_order,department_id,user_id`)
+    .all(period.id) as unknown as Array<Record<string, unknown>>;
   const directory = new Map<number, DirectoryUser>();
   for (const row of directoryRows) {
     directory.set(Number(row.id), {

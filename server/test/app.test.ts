@@ -33,7 +33,7 @@ describe('干部协同评价后端（人员互评）', () => {
   before(async () => {
     directory = mkdtempSync(join(tmpdir(), 'cadre-server-test-'));
     db = openDatabase(join(directory, 'isolated.sqlite'));
-    app = createApp({ db, serveStatic: false, secureCookies: false });
+    app = createApp({ db, wecom: false, serveStatic: false, secureCookies: false });
     evaluator = request.agent(app);
     await evaluator.post('/api/auth/login/password').send({ phone: roster[0][2], password: INITIAL_PASSWORD }).expect(200);
     admin = request.agent(app);
@@ -186,7 +186,10 @@ describe('干部协同评价后端（人员互评）', () => {
     const departments = await admin.get('/api/admin/progress?periodId=1&view=departments&pageSize=20').expect(200);
     assert.equal(departments.body.total, 27);
     const sales = departments.body.items.find((row: { groupPath: string }) => row.groupPath === '天瑞公司/商务中心/销售二部');
-    assert.equal(sales.total, 31); assert.equal(sales.department.id, 0);
+    assert.equal(sales.total, 62); // 两名被评人，每人接受其他31人的评价。
+    assert.equal(sales.department.id, 0);
+    const remainingGroups = await admin.get('/api/admin/progress?periodId=1&view=departments&page=2&pageSize=20').expect(200);
+    assert.equal([...departments.body.items, ...remainingGroups.body.items].reduce((sum: number, row: { total: number }) => sum + row.total, 0), dashboard.body.stats.expected);
     const details = await admin.get('/api/admin/progress/users/1?periodId=1').expect(200);
     assert.equal(details.body.items.length, 32); assert.ok(details.body.items.every((item: { targetUserId: number }) => item.targetUserId > 0));
     await admin.post(`/api/admin/evaluations/${evaluationId}/return`).send({ reason: '' }).expect(400);
