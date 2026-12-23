@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, ChevronRight, Pencil, Plus, UsersRound } from 'lucide-react';
+import { ArrowLeft, ChevronRight, Pencil, Plus, Trash2, UsersRound } from 'lucide-react';
 import type { PersonnelGroup } from '@cadre/shared';
 import { errorMessage, jsonBody, request } from '../../api';
 import PersonnelPicker, { usePersonnelOptions } from '../../components/PersonnelPicker';
@@ -19,6 +19,8 @@ export default function PersonnelGroups({ reloadToken, onEditUser, onCreateUser 
   const [version, setVersion] = useState(0);
   const [form, setForm] = useState<GroupForm | null>(null);
   const [saving, setSaving] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const toast = useToast();
   useEffect(() => {
     if (selectedId === null) { setDetail(null); return; }
@@ -37,6 +39,14 @@ export default function PersonnelGroups({ reloadToken, onEditUser, onCreateUser 
       toast('人员组已保存'); setForm(null); setSelectedId(result.group.id); setVersion((value) => value + 1); options.refresh();
     } catch (err) { toast(errorMessage(err), 'error'); } finally { setSaving(false); }
   }
+  async function removeGroup() {
+    if (!form?.id) return; setDeleting(true);
+    try {
+      await request(`/api/admin/personnel-groups/${form.id}`, { method: 'DELETE' });
+      toast('人员组已删除'); setDeleteOpen(false); setForm(null); setSelectedId(null); setVersion((value) => value + 1); options.refresh();
+    } catch (err) { toast(errorMessage(err), 'error'); }
+    finally { setDeleting(false); }
+  }
   const editGroup = () => { if (detail) setForm({ ...detail.group, memberIds: [...detail.group.memberIds] }); };
   return <section className="personnel-groups-panel">
     {selectedId === null ? <>
@@ -51,12 +61,16 @@ export default function PersonnelGroups({ reloadToken, onEditUser, onCreateUser 
         <section className="card table-card">{detail.members.length === 0 ? <Empty title="该组暂无成员" description="点击“管理组与成员”选择已有干部，或新增人员到此组。" /> : <div className="table-scroll"><table className="data-table"><thead><tr><th>姓名</th><th>手机号</th><th>公司 / 部门</th><th>岗位</th><th>状态</th><th>操作</th></tr></thead><tbody>{detail.members.map((user) => <tr key={user.id}><td><strong>{user.name}</strong></td><td>{user.phone}</td><td>{user.company}<small className="table-subline">{user.departmentPath}</small></td><td>{user.position || '—'}</td><td><StatusBadge status={user.isActive ? 'active' : 'inactive'} /></td><td><Button variant="ghost" size="sm" onClick={() => onEditUser(user)}><Pencil size={15} />编辑人员</Button></td></tr>)}</tbody></table></div>}</section>
       </>}
     </>}
-    <Modal open={form !== null} onClose={() => !saving && setForm(null)} title={form?.id ? '管理人员组与成员' : '新建人员组'} wide footer={<><Button variant="secondary" onClick={() => setForm(null)}>取消</Button><Button loading={saving} disabled={!form?.name.trim()} onClick={() => void save()} data-testid="save-personnel-group">保存人员组</Button></>}>
+    <Modal open={form !== null} onClose={() => !saving && setForm(null)} title={form?.id ? '管理人员组与成员' : '新建人员组'} wide footer={<>{form?.id && <Button data-testid="delete-personnel-group" variant="ghost" className="danger-ghost modal-footer-delete" onClick={() => setDeleteOpen(true)}><Trash2 size={15} />删除人员组</Button>}<Button variant="secondary" onClick={() => setForm(null)}>取消</Button><Button loading={saving} disabled={!form?.name.trim()} onClick={() => void save()} data-testid="save-personnel-group">保存人员组</Button></>}>
       {form && <div className="modal-form"><Field label="人员组名称" required><Input aria-label="人员组名称" maxLength={100} value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} placeholder="例如：公司干部、生产管理人员" /></Field>
         <Field label="人员组说明"><Textarea rows={2} maxLength={1000} value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></Field>
         {options.error ? <ErrorState message={options.error} retry={options.refresh} /> : options.loading ? <Loading /> : <PersonnelPicker users={options.users} selected={form.memberIds} onChange={(memberIds) => setForm({ ...form, memberIds })} />}
         <label className="checkbox-label"><input type="checkbox" checked={form.isActive} onChange={(event) => setForm({ ...form, isActive: event.target.checked })} />启用此人员组</label><p className="form-note">人员组可以交叉包含同一成员；修改组成员不会改变已开启周期的参与名单。</p>
       </div>}
+    </Modal>
+    <Modal open={deleteOpen} onClose={() => !deleting && setDeleteOpen(false)} title="删除人员组" footer={<><Button variant="secondary" disabled={deleting} onClick={() => setDeleteOpen(false)}>取消</Button><Button variant="danger" data-testid="confirm-delete-personnel-group" loading={deleting} onClick={() => void removeGroup()}><Trash2 size={16} />确认删除</Button></>}>
+      <p>确定要删除人员组 <strong>{form?.name}</strong> 吗？</p>
+      <p>删除后该组将无法在新建周期时选择，组内成员账号和历史周期参与名单不受影响，操作不可恢复。</p>
     </Modal>
   </section>;
 }
