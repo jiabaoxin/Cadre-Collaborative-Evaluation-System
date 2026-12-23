@@ -69,6 +69,21 @@ describe('人员组、本期参与名单和开启通知', () => {
     await admin.post('/api/admin/users').send({ name: '无效组人员', phone: '13900000992', departmentId: 1, personnelGroupIds: [999999] }).expect(400);
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM users WHERE phone=?').get('13900000992')!.n, 0);
   });
+  test('新增和编辑人员时手机号可选，多个无手机号人员可共存', async () => {
+    const first = await admin.post('/api/admin/users').send({ name: '无手机甲', departmentId: 1 }).expect(201);
+    const second = await admin.post('/api/admin/users').send({ name: '无手机乙', phone: '', departmentId: 1 }).expect(201);
+    assert.equal(first.body.user.phone, ''); assert.equal(second.body.user.phone, '');
+    assert.notEqual(db.prepare('SELECT phone FROM users WHERE id=?').get(first.body.user.id)!.phone, '');
+    const list = await admin.get('/api/admin/users?search=无手机').expect(200);
+    assert.equal(list.body.items.filter((user: { name: string }) => user.name.startsWith('无手机')).length, 2);
+    await admin.post('/api/admin/users').send({ name: '错手机', phone: '123', departmentId: 1 }).expect(400);
+    await admin.put(`/api/admin/users/${first.body.user.id}`).send({ phone: '' }).expect(200);
+    const updated = await admin.get('/api/admin/users?search=无手机甲').expect(200);
+    assert.equal(updated.body.items.find((user: { id: number }) => user.id === first.body.user.id).phone, '');
+    const added = await admin.post('/api/admin/users').send({ name: '补手机', phone: '13900000993', departmentId: 1 }).expect(201);
+    const changed = await admin.put(`/api/admin/users/${added.body.user.id}`).send({ phone: '13900000994' }).expect(200);
+    assert.equal(changed.body.user.phone, '13900000994');
+  });
   test('新建周期可按多个组去重选人，也能只选组中一部分成员', async () => {
     const one = await admin.post('/api/admin/personnel-groups').send({ name: '甲组', memberIds: [1, 2] }).expect(201);
     const two = await admin.post('/api/admin/personnel-groups').send({ name: '乙组', memberIds: [2, 3] }).expect(201);

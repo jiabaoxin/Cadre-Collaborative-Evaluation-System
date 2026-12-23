@@ -23,7 +23,7 @@ export function useAdmin() {
 
 export function PeriodSelect() {
   const { periodId, periods, setPeriodId } = useAdmin();
-  return <select className="input select period-select" aria-label="选择评价周期" value={periodId ?? ''} onChange={(e) => setPeriodId(Number(e.target.value))}>{periods.length === 0 && <option value="">暂无周期</option>}{periods.map((period) => <option value={period.id} key={period.id}>{period.name}</option>)}</select>;
+  return <label className="period-select-wrap"><span className="period-select-label"><CalendarDays size={15} />评价周期</span><select className="input select period-select" aria-label="选择评价周期" value={periodId ?? ''} onChange={(e) => setPeriodId(Number(e.target.value))}>{periods.length === 0 && <option value="">暂无周期</option>}{periods.map((period) => <option value={period.id} key={period.id}>{period.name}</option>)}</select></label>;
 }
 
 export default function AdminShell() {
@@ -58,6 +58,6 @@ export default function AdminShell() {
       <div className="sidebar-bottom"><div className="admin-user"><div className="user-avatar">{user?.name.slice(0, 1)}</div><div><strong>{user?.name}</strong><span>系统管理员</span></div><button className="icon-btn" data-testid="logout-button" onClick={() => void signOut()} aria-label="退出登录" title="退出登录"><LogOut size={18} /></button></div></div>
     </aside>
     {menuOpen && <button className="sidebar-scrim" aria-label="关闭导航" onClick={() => setMenuOpen(false)} />}
-    <div className="admin-main"><header className="admin-topbar"><button className="icon-btn menu-trigger" onClick={() => setMenuOpen(true)} aria-label="打开导航"><Menu size={22} /></button><div><span>管理工作台</span><small>组织协同评价数据与管理</small></div><PeriodSelect /></header><main className="admin-content"><Outlet /></main></div>
+    <div className="admin-main"><header className="admin-topbar"><button className="icon-btn menu-trigger" onClick={() => setMenuOpen(true)} aria-label="打开导航"><Menu size={22} /></button><div><span>管理工作台</span><small>组织协同评价数据与管理</small></div></header><main className="admin-content"><Outlet /></main></div>
   </div></AdminContext.Provider>;
 }

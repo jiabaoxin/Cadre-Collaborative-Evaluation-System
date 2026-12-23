@@ -15,7 +15,7 @@ export function idList(value: unknown, label: string): number[] {
 }
 
 function snapshot(db: DatabaseSync, userId: number): Record<string, unknown> | undefined {
-  return db.prepare(`SELECT u.id AS user_id, u.name, CASE WHEN wd.id IS NOT NULL THEN wd.mobile WHEN u.phone LIKE 'wecom:%' THEN '' ELSE u.phone END AS phone, u.position, u.department_id,
+  return db.prepare(`SELECT u.id AS user_id, u.name, CASE WHEN wd.id IS NOT NULL THEN wd.mobile WHEN u.phone LIKE 'wecom:%' OR u.phone LIKE 'local:%' THEN '' ELSE u.phone END AS phone, u.position, u.department_id,
     d.name AS department_name, d.full_path AS department_path, d.company, d.sort_order,
     COALESCE(NULLIF(d.evaluation_group_path, ''), d.full_path) AS group_path
     FROM users u JOIN departments d ON d.id = u.department_id

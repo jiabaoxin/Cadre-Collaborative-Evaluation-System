@@ -13,7 +13,7 @@ export async function resolveWecomAccount(db: DatabaseSync, service: WecomServic
     .get(userId, service.config.corpId) as { wecom_user_id: string } | undefined;
   if (existing) return existing.wecom_user_id;
   const user = db.prepare('SELECT phone FROM users WHERE id = ? AND is_active = 1').get(userId) as { phone: string } | undefined;
-  if (!user) return null;
+  if (!user || !/^1\d{10}$/.test(user.phone)) return null;
   if (db.prepare('SELECT 1 FROM wecom_unmatched_mobiles WHERE corp_id=? AND phone=? AND retry_after>?').get(service.config.corpId, user.phone, now())) return null;
   const memberId = await service.userIdByMobile(user.phone);
   if (!memberId) {

@@ -4,7 +4,7 @@ import { BellRing, ChevronRight, FolderGit2, RotateCcw, Search, UsersRound } fro
 import type { AuthUser, Department, EvaluationTask, Leader } from '@cadre/shared';
 import { errorMessage, formatDate, jsonBody, queryString, request } from '../../api';
 import { Button, Drawer, Empty, ErrorState, Field, Input, Loading, Modal, Pagination, StatusBadge, Textarea, useToast } from '../../components/ui';
-import { useAdmin } from './AdminShell';
+import { PeriodSelect, useAdmin } from './AdminShell';
 
 interface ProgressRow {
   userId?: number; groupId?: string; id?: number | string; name: string; phone?: string; company: string;
@@ -68,7 +68,7 @@ export default function Progress() {
     finally { setReturning(false); }
   }
 
-  return <div className="progress-page" data-testid="progress-page"><section className="admin-page-title"><div><span className="eyebrow">PROGRESS</span><h1>评价进度</h1><p>人员与互评组进度同页查看，点击人员可展开其全部人员评价任务。</p></div></section>
+  return <div className="progress-page" data-testid="progress-page"><section className="admin-page-title"><div><span className="eyebrow">PROGRESS</span><h1>评价进度</h1><p>人员与互评组进度同页查看，点击人员可展开其全部人员评价任务。</p></div><div className="title-actions"><PeriodSelect /></div></section>
     <div className="segmented" role="tablist" aria-label="进度视图"><button role="tab" aria-selected={view === 'people'} className={view === 'people' ? 'active' : ''} onClick={() => changeView('people')}><UsersRound size={17} />按人员查看</button><button role="tab" aria-selected={view === 'departments'} className={view === 'departments' ? 'active' : ''} onClick={() => changeView('departments')}><FolderGit2 size={17} />按互评组查看</button></div>
     <section className="card table-card"><form className="admin-filter-bar" onSubmit={applySearch}><div className="search-box"><Search size={17} /><Input aria-label="搜索进度" placeholder={view === 'people' ? '搜索姓名或手机号' : '搜索互评组或负责人'} value={search} onChange={(e) => setSearch(e.target.value)} /></div><Input className="filter-company" aria-label="按公司筛选" placeholder="公司" value={company} onChange={(e) => { setCompany(e.target.value); setPage(1); }} /><select className="input select" aria-label="按完成状态筛选" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}><option value="">全部状态</option><option value="completed">全部完成</option><option value="in_progress">进行中</option><option value="not_started">未开始</option></select><Button type="submit" variant="secondary">查询</Button><div className="filter-spacer" /><label className="page-size-label">每页<select data-testid="page-size" className="input select" value={pageSize} onChange={(e) => { setPageSize(Number(e.target.value)); setPage(1); }}><option value={20}>20 {view === 'people' ? '人' : '组'}</option><option value={15}>15 {view === 'people' ? '人' : '组'}</option></select></label></form>
       {loading ? <Loading /> : error ? <ErrorState message={error} retry={() => setReload((value) => value + 1)} /> : data.items.length === 0 ? <Empty title="暂无匹配的进度数据" /> : <><div className="table-scroll"><table className="data-table"><thead><tr>{view === 'people' ? <><th>姓名</th><th>公司 / 部门</th></> : <><th>互评组 / 负责人</th><th>公司</th></>}<th>已提交</th><th>草稿</th><th>未开始</th><th>总数</th><th>完成率</th>{view === 'people' && <th><span className="sr-only">操作</span></th>}</tr></thead><tbody>{data.items.map((row, index) => {

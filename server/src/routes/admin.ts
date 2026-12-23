@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
 import type { Request } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
@@ -17,6 +18,20 @@ import { freezePeriodRoster, idList, participantPerson, periodParticipants, save
 import { dispatchPeriodNotices, notificationSummary, queuePeriodNotices, saveWecomNotificationsEnabled, wecomNotificationsEnabled } from '../wecomNotices.js';
 import { resolveWecomAccount } from '../wecomAccounts.js';
 import { adminUser, directoryOnlyUsers, directoryStatus, isDirectoryManaged, syncWecomDirectory } from '../wecomDirectory.js';
+
+const LOCAL_PHONE_PREFIX = 'local:';
+
+/** 手机号选填：空值返回空字符串，填写了才校验格式。 */
+function optionalPhone(value: unknown): string {
+  if (value == null) return '';
+  const raw = String(value).trim();
+  return raw ? phone(raw) : '';
+}
+
+/** users.phone 有 NOT NULL UNIQUE 约束，无手机号时写入占位值，展示时统一还原为空。 */
+function storedPhone(digits: string): string {
+  return digits || `${LOCAL_PHONE_PREFIX}${randomUUID()}`;
+}
 
 function selectedPeriod(db: DatabaseSync, req: Request): Period {
   if (req.query.periodId) return periodById(db, requiredId(String(req.query.periodId), '周期ID'));
@@ -264,7 +279,7 @@ export function createAdminRouter(db: DatabaseSync) {
 
   router.post('/users', asyncRoute(async (req, res) => {
     const body = bodyObject(req);
-    const login = phone(body.phone); const name = text(body.name, '姓名', { required: true, max: 50 });
+    const login = optionalPhone(body.phone); const name = text(body.name, '姓名', { required: true, max: 50 });
     const role = roleValue(body.role ?? 'evaluator');
     const departmentId = body.departmentId == null || body.departmentId === '' ? null : requiredId(String(body.departmentId), '部门ID');
     if (role === 'evaluator') {
@@ -273,11 +288,11 @@ export function createAdminRouter(db: DatabaseSync) {
     }
     const password = body.password == null || body.password === '' ? DEFAULT_INITIAL_PASSWORD : text(body.password, '初始密码', { required: true });
     if (password.length < 8) fail(400, '初始密码至少8个字符');
-    if (db.prepare('SELECT id FROM users WHERE phone = ?').get(login)) fail(409, '手机号已存在');
+    if (login && db.prepare('SELECT id FROM users WHERE phone = ?').get(login)) fail(409, '手机号已存在');
     const timestamp = now();
     const id = transaction(db, () => {
       const result = db.prepare(`INSERT INTO users (phone, name, password_hash, role, department_id, position, is_active, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(login, name, hashPassword(password), role, departmentId,
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(storedPhone(login), name, hashPassword(password), role, departmentId,
           text(body.position, '岗位', { max: 100 }), booleanValue(body.isActive) ? 1 : 0, timestamp, timestamp);
       const userId = Number(result.lastInsertRowid);
       updateWecomBinding(db, req, userId, body.wecomUserId);
@@ -295,11 +310,15 @@ export function createAdminRouter(db: DatabaseSync) {
     let wecomMatch: { status: string; message: string } | undefined;
     const wecom = req.app.get('wecom') as WecomService | undefined;
     if (wecom && role === 'evaluator') {
-      try {
-        db.prepare('DELETE FROM wecom_unmatched_mobiles WHERE corp_id=? AND phone=?').run(wecom.config.corpId, login);
-        const matched = await resolveWecomAccount(db, wecom, id);
-        wecomMatch = matched ? { status: 'matched', message: '企业微信账号已匹配' } : { status: 'unbound', message: '人员已新增；企业微信账号尚未匹配，请检查手机号或手动填写成员账号' };
-      } catch { wecomMatch = { status: 'failed', message: '人员已新增；企业微信账号暂未匹配，可稍后检查成员账号' }; }
+      if (!login) {
+        wecomMatch = { status: 'unbound', message: '人员已新增；未填写手机号，暂无法自动匹配企业微信，可手动填写成员账号' };
+      } else {
+        try {
+          db.prepare('DELETE FROM wecom_unmatched_mobiles WHERE corp_id=? AND phone=?').run(wecom.config.corpId, login);
+          const matched = await resolveWecomAccount(db, wecom, id);
+          wecomMatch = matched ? { status: 'matched', message: '企业微信账号已匹配' } : { status: 'unbound', message: '人员已新增；企业微信账号尚未匹配，请检查手机号或手动填写成员账号' };
+        } catch { wecomMatch = { status: 'failed', message: '人员已新增；企业微信账号暂未匹配，可稍后检查成员账号' }; }
+      }
     }
     res.status(201).json({ user: userById(db, id), ...(wecomMatch ? { wecomMatch } : {}) });
   }));
@@ -318,9 +337,14 @@ export function createAdminRouter(db: DatabaseSync) {
       audit(db, req, '修改企业微信人员账号状态', 'user', id, { isActive: active });
       res.json({ user: userById(db, id) }); return;
     }
-    const login = body.phone == null ? String(old.phone) : phone(body.phone);
-    const duplicate = db.prepare('SELECT id FROM users WHERE phone = ? AND id != ?').get(login, id);
-    if (duplicate) fail(409, '手机号已存在');
+    const oldPhone = String(old.phone);
+    const currentDigits = oldPhone.startsWith(LOCAL_PHONE_PREFIX) || oldPhone.startsWith('wecom:') ? '' : oldPhone;
+    const enteredPhone = body.phone == null ? currentDigits : optionalPhone(body.phone);
+    const login = enteredPhone || (oldPhone.startsWith(LOCAL_PHONE_PREFIX) ? oldPhone : storedPhone(''));
+    if (enteredPhone) {
+      const duplicate = db.prepare('SELECT id FROM users WHERE phone = ? AND id != ?').get(enteredPhone, id);
+      if (duplicate) fail(409, '手机号已存在');
+    }
     const role = body.role == null ? String(old.role) as 'admin' | 'evaluator' : roleValue(body.role);
     const departmentId = body.departmentId === undefined ? (old.department_id == null ? null : Number(old.department_id)) :
       body.departmentId == null || body.departmentId === '' ? null : requiredId(String(body.departmentId), '部门ID');
@@ -336,7 +360,7 @@ export function createAdminRouter(db: DatabaseSync) {
       updateWecomBinding(db, req, id, body.wecomUserId);
       if (role !== 'evaluator') db.prepare('DELETE FROM personnel_group_members WHERE user_id=?').run(id);
       if (!active || bindingChanged) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
-      audit(db, req, '修改人员', 'user', id, { phone: login, isActive: active, ...(body.wecomUserId !== undefined ? { wecomBindingUpdated: true } : {}) });
+      audit(db, req, '修改人员', 'user', id, { phone: enteredPhone, isActive: active, ...(body.wecomUserId !== undefined ? { wecomBindingUpdated: true } : {}) });
     });
     res.json({ user: userById(db, id) });
   });

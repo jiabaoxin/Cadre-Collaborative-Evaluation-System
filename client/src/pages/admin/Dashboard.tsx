@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import type { Period } from '@cadre/shared';
 import { errorMessage, formatDate, queryString, request } from '../../api';
 import { Button, Empty, ErrorState, Loading, StatusBadge } from '../../components/ui';
-import { useAdmin } from './AdminShell';
+import { PeriodSelect, useAdmin } from './AdminShell';
 
 interface Stats { evaluators: number; expected: number; submitted: number; draft: number; notStarted: number; completionRate: number }
 export default function Dashboard() {
@@ -28,7 +28,7 @@ export default function Dashboard() {
     { label: '草稿', value: data.stats.draft, unit: '份', icon: FileEdit, tone: 'amber' },
     { label: '未开始', value: data.stats.notStarted, unit: '份', icon: Clock3, tone: 'gray' },
   ];
-  return <div className="admin-dashboard"><section className="admin-page-title"><div><span className="eyebrow">DASHBOARD</span><h1>评价工作台</h1><p>实时掌握 {data.period.name} 的整体评价进展。</p></div><StatusBadge status={data.period.status} /></section>
+  return <div className="admin-dashboard"><section className="admin-page-title"><div><span className="eyebrow">DASHBOARD</span><h1>评价工作台</h1><p>实时掌握 {data.period.name} 的整体评价进展。</p></div><div className="title-actions"><StatusBadge status={data.period.status} /><PeriodSelect /></div></section>
     <section className="dashboard-period-card"><div><span>当前统计周期</span><h2>{data.period.name}</h2><p>评价时间：{formatDate(data.period.startAt)} 至 {formatDate(data.period.endAt)}</p></div><Button onClick={() => navigate('/admin/progress')}>查看详细进度<ArrowRight size={17} /></Button></section>
     <div className="stat-grid">{cards.map(({ label, value, unit, icon: Icon, tone }) => <section className="stat-card" key={label}><div className={`stat-icon ${tone}`}><Icon size={22} /></div><p>{label}</p><div>{value}<small>{unit}</small></div></section>)}</div>
     <section className="card completion-card"><div className="section-heading"><div><h2>整体完成情况</h2><p>应提交 {data.stats.expected} 份，已提交 {data.stats.submitted} 份</p></div><strong className="completion-rate">{Math.round(data.stats.completionRate)}%</strong></div><div className="progress-track large" role="progressbar" aria-label="整体完成率" aria-valuenow={data.stats.completionRate} aria-valuemin={0} aria-valuemax={100}><span style={{ width: `${Math.min(100, data.stats.completionRate)}%` }} /></div><div className="completion-legend"><span><i className="green" />已提交 {data.stats.submitted}</span><span><i className="amber" />草稿 {data.stats.draft}</span><span><i className="gray" />未开始 {data.stats.notStarted}</span></div></section>

@@ -7,7 +7,7 @@ export type DepartmentWithGroup = Department & { evaluationGroupPath: string };
 
 export function toUser(row: Record<string, unknown>): AuthUser {
   return {
-    id: Number(row.id), name: String(row.name), phone: row.directory_mobile == null ? (String(row.phone).startsWith('wecom:') ? '' : String(row.phone)) : String(row.directory_mobile), role: row.role as AuthUser['role'],
+    id: Number(row.id), name: String(row.name), phone: row.directory_mobile == null ? (String(row.phone).startsWith('wecom:') || String(row.phone).startsWith('local:') ? '' : String(row.phone)) : String(row.directory_mobile), role: row.role as AuthUser['role'],
     departmentId: row.department_id == null ? null : Number(row.department_id),
     departmentName: row.department_name == null ? null : String(row.department_name),
     departmentPath: row.department_path == null ? null : String(row.department_path),

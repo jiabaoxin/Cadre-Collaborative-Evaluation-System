@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { TextareaHTMLAttributes } from 'react';
+import { createPortal } from 'react-dom';
 import { BookOpen, CheckCircle2, ChevronDown, ChevronUp, Clock3, MessageSquareText, Save, Search, Send } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import { LEVELS, formatScore, meaningfulLength } from '@cadre/shared';
@@ -71,7 +72,7 @@ export default function EvaluatorHome() {
   const savedRef = useRef<Record<number, string>>({});
   const savingRef = useRef(false);
   const toast = useToast();
-  const { setStats } = usePeriodStats();
+  const { setStats, stripSlot } = usePeriodStats();
 
   useEffect(() => {
     if (periodsLoading || selectedPeriodId || periods.length === 0) return;
@@ -288,14 +289,11 @@ export default function EvaluatorHome() {
     : '修改后将自动保存';
 
   return <>
+    {stripSlot && createPortal(
+      <PeriodSwitcher periods={periods} value={selectedPeriodId} disabled={periodsLoading} onChange={(nextPeriodId) => void changePeriod(nextPeriodId)} />,
+      stripSlot,
+    )}
     <div className="evaluator-home worksheet-page">
-      <section className="welcome-row">
-        <div><h1>协同互评</h1></div>
-        <div className="home-period-toolbar home-heading-toolbar">
-          <PeriodSwitcher periods={periods} value={selectedPeriodId} disabled={periodsLoading} onChange={(nextPeriodId) => void changePeriod(nextPeriodId)} />
-          {selectedPeriodId && period && <StatusBadge status={period.status} />}
-        </div>
-      </section>
       {periodsLoading ? <div className="card"><Loading label="正在加载评价周期…" /></div>
         : periodsError ? <ErrorState message={periodsError} retry={reloadPeriods} />
         : periods.length === 0 ? <Empty title="暂无可用评价周期" description="开放或已关闭的周期会显示在这里。" />
@@ -315,7 +313,7 @@ export default function EvaluatorHome() {
                 {items.map((item, index) => <article key={item.code}>
                   <h3><span>{String(index + 1).padStart(2, '0')}</span>{item.title}</h3>
                   {item.prompt && <p>{item.prompt}</p>}
-                  <dl>{LEVELS.map((level) => <div key={level.key}><dt className={`criteria-level is-${level.key}`}>{level.label} · {period ? period.scores[level.key] : level.defaultScore} 分</dt><dd>{item.anchors[level.key]}</dd></div>)}</dl>
+                  <dl>{LEVELS.map((level) => <div key={level.key}><dt className={`criteria-level is-${level.key}`}><span>{level.label}</span><small>{period ? period.scores[level.key] : level.defaultScore} 分</small></dt><dd>{item.anchors[level.key]}</dd></div>)}</dl>
                 </article>)}
               </div>
             </div>

@@ -14,6 +14,7 @@ export default function AppShell() {
   const [periods, setPeriods] = useState<Period[]>([]);
   const [reminders, setReminders] = useState<ReminderItem[]>([]);
   const [periodStats, setPeriodStats] = useState('');
+  const [stripSlot, setStripSlot] = useState<HTMLElement | null>(null);
   const navigate = useNavigate(); const location = useLocation(); const toast = useToast();
   const loadReminders = useCallback(async () => {
     if (!user || user.role !== 'evaluator') { setReminders([]); return; }
@@ -48,9 +49,9 @@ export default function AppShell() {
     { to: '/my-results', label: '我的结果', icon: BarChart3 },
     { to: '/profile', label: '个人设置', icon: Settings },
   ];
-  return <PeriodStatsContext.Provider value={{ stats: periodStats, setStats: setPeriodStats }}><div className="app-shell">
+  return <PeriodStatsContext.Provider value={{ stats: periodStats, setStats: setPeriodStats, stripSlot, setStripSlot }}><div className="app-shell">
     <header className="topbar"><div className="topbar-inner"><NavLink to={`/${periodSearch}`} className="app-brand"><span className="brand-mark"><Network size={22} /></span><span><strong>干部协同评价</strong><small>COLLABORATION REVIEW</small></span></NavLink><nav className="desktop-nav" aria-label="主导航">{links.map(({ to, label, icon: Icon, end }) => <NavLink key={to} to={`${to}${to === '/' ? periodSearch : ''}`} end={end}><Icon size={19} />{label}</NavLink>)}{user?.role === 'admin' && <NavLink to="/admin"><ShieldCheck size={19} />管理后台</NavLink>}</nav><div className="user-area"><div className="user-avatar">{user?.name.slice(0, 1)}</div><div className="user-meta"><strong>{user?.name}</strong><span>{user?.departmentName || user?.company || '评价人'}</span></div><button className="icon-btn" data-testid="logout-button" onClick={() => void signOut()} title="退出登录" aria-label="退出登录"><LogOut size={21} /></button></div></div></header>
-    {period && <div className="period-strip"><div><span className="period-dot" />所选周期：<strong>{period.name}</strong><StatusBadge status={period.status} /><span className="period-deadline">截止 {formatDate(period.endAt)}</span>{periodStats && <span className="period-stats" data-testid="worksheet-stats">{periodStats}</span>}</div></div>}
+    {period && <div className="period-strip"><div><span className="period-dot" />所选周期：<span className="period-strip-slot" ref={setStripSlot} />{!stripSlot && <strong>{period.name}</strong>}<StatusBadge status={period.status} /><span className="period-deadline">截止 {formatDate(period.endAt)}</span>{periodStats && <span className="period-stats" data-testid="worksheet-stats">{periodStats}</span>}</div></div>}
     <main className="page-container">{reminders.length > 0 && <div className="reminder-stack">{reminders.map((reminder) => <div className="reminder-banner" role="alert" data-testid="reminder-banner" key={reminder.id}>
       <span className="reminder-icon"><BellRing size={20} /></span>
       <div className="reminder-copy"><strong>催办提醒 · {reminder.periodName}</strong><p>管理员提醒您：还有 {reminder.remaining} 项协同互评尚未提交，请于 {formatDate(reminder.endAt)} 前完成。</p></div>

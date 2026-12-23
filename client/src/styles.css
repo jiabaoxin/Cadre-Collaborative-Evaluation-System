@@ -56,6 +56,13 @@ svg { flex-shrink: 0; }
 .required { color: var(--red); }
 .form-error { padding: 11px 13px; border: 1px solid #f2cdd0; border-radius: 9px; color: #ad303b; background: #fff5f5; font-size: 13px; line-height: 1.6; }
 .form-note { color: var(--muted); font-size: 12px; margin: 0; line-height: 1.7; }
+.dept-combobox { position: relative; min-width: 0; }
+.dept-combobox .input { width: 100%; }
+.dept-options { position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; right: 0; max-height: 248px; overflow: auto; margin: 0; padding: 4px; list-style: none; background: #fff; border: 1px solid #d5e0ec; border-radius: 10px; box-shadow: 0 14px 30px rgba(21, 55, 93, .16); }
+.dept-option { padding: 8px 10px; border-radius: 7px; color: #243b55; font-size: 13px; line-height: 1.45; cursor: pointer; }
+.dept-option.is-active { background: #edf5ff; color: #1560b8; }
+.dept-option.is-selected { font-weight: 600; }
+.dept-empty { padding: 10px; color: #8292a5; font-size: 12px; }
 .icon-btn { width: 36px; height: 36px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: #63748a; display: inline-flex; align-items: center; justify-content: center; transition: .18s; }
 .icon-btn:hover { color: var(--primary); background: var(--primary-soft); }
 .badge { display: inline-flex; align-items: center; width: fit-content; padding: 4px 9px; border-radius: 99px; color: #617084; background: #f0f2f5; font-size: 12px; font-weight: 600; white-space: nowrap; }
@@ -189,6 +196,11 @@ svg { flex-shrink: 0; }
 .period-strip > div { max-width: 1440px; margin: auto; min-height: 42px; padding: 8px 32px; display: flex; align-items: center; gap: 7px; }
 .period-strip strong { color: #245684; }
 .period-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--primary); box-shadow: 0 0 0 3px rgba(37,125,224,.12); margin-right: 4px; }
+.period-strip-slot { display: inline-flex; align-items: center; min-width: 0; }
+.period-strip-slot:empty { display: none; }
+.period-strip .period-switcher { width: auto; flex: 0 1 auto; gap: 5px; min-width: 0; }
+.period-strip .period-switcher .select { width: auto; min-width: 0; min-height: 30px; padding: 3px 28px 3px 9px; border-color: #c6dbf2; border-radius: 8px; background: #fff; color: #245684; font-size: 13px; font-weight: 600; }
+.period-strip .period-switcher .select:hover:not(:disabled) { border-color: #8fb8e6; }
 .period-deadline { margin-left: 14px; color: #7189a2; }
 .period-stats { margin-left: 14px; color: #3f6185; font-size: 13px; white-space: nowrap; }
 .page-container { max-width: 1440px; margin: auto; padding: 36px 32px 60px; }
@@ -305,8 +317,7 @@ svg { flex-shrink: 0; }
 .radar-compact .radar-canvas { height: 255px; }
 .radar-incomplete { min-height: 120px; display: grid; place-items: center; padding: 24px; color: #7d8b9c; background: #f7f9fb; border: 1px dashed #dce3eb; border-radius: 11px; text-align: center; font-size: 12px; line-height: 1.8; margin: 14px 0; }
 .radar-values { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 2px; }
-.radar-values li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 9px 10px; border-radius: 7px; font-size: 12px; }
-.radar-values li:nth-child(odd) { background: #f7f9fc; }
+.radar-values li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 9px 10px; border-radius: 7px; font-size: 12px; background: #f7f9fc; }
 .radar-values strong { font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .chart-tooltip { display: grid; gap: 4px; padding: 9px 12px; background: #fff; border: 1px solid #dce4ed; border-radius: 8px; box-shadow: 0 5px 18px rgba(23,45,74,.12); }
 .chart-tooltip strong { color: #15253d; font-size: 15px; }
@@ -347,7 +358,8 @@ svg { flex-shrink: 0; }
 .result-radar-card { min-width: 0; padding: 24px 28px; background: #fff; border: 1px solid var(--line); border-radius: 14px; }
 .result-radar-card .radar-module { max-width: 620px; margin: auto; }
 .result-note { color: #8391a2; font-size: 11px; text-align: center; margin: 18px 0 0; }
-.profile-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; max-width: 1050px; }
+.profile-page { padding-top: 40px; }
+.profile-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; max-width: 1050px; margin: 0 auto; }
 .profile-card, .password-card { padding: 25px; }
 .profile-identity { display: flex; align-items: center; gap: 14px; padding: 18px; background: #f6f9fc; border-radius: 11px; margin-bottom: 15px; }
 .large-avatar { width: 54px; height: 54px; display: grid; place-items: center; background: #dfedfc; color: var(--primary); border-radius: 15px; font-size: 22px; font-weight: 700; }
@@ -385,7 +397,11 @@ svg { flex-shrink: 0; }
 .admin-topbar > div { display: grid; gap: 2px; }
 .admin-topbar > div > span { font-size: 14px; font-weight: 600; }
 .admin-topbar small { color: var(--muted); font-size: 10px; }
-.admin-topbar .period-select { margin-left: auto; min-width: 205px; min-height: 38px; font-size: 12px; }
+.admin-page-title .period-select-wrap { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 8px 0 12px; border: 1.5px solid var(--primary); border-radius: 11px; background: #eef5ff; box-shadow: 0 2px 8px rgba(37, 125, 224, .14); }
+.admin-page-title .period-select-wrap:focus-within { box-shadow: 0 0 0 3px rgba(37, 125, 224, .18); }
+.period-select-label { display: inline-flex; align-items: center; gap: 5px; color: #165fb0; font-size: 12px; font-weight: 700; white-space: nowrap; }
+.admin-page-title .period-select-wrap .period-select { min-width: 170px; min-height: 36px; padding: 0 26px 0 4px; border: 0; background: transparent; box-shadow: none; color: #143a66; font-size: 13.5px; font-weight: 700; cursor: pointer; }
+.admin-page-title .period-select-wrap .period-select:hover:not(:disabled) { background: rgba(255, 255, 255, .7); border-radius: 8px; }
 .admin-content { min-width: 0; padding: 28px; max-width: 1600px; margin: auto; }
 .menu-trigger, .sidebar-close, .sidebar-scrim { display: none; }
 .admin-page-title { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; margin-bottom: 22px; }
@@ -660,17 +676,19 @@ svg { flex-shrink: 0; }
   .result-radar-card { padding: 20px 14px; }
   .published-badge { display: none; }
   .profile-grid { grid-template-columns: 1fr; }
+  .profile-page { padding-top: 12px; }
   .profile-card, .password-card { padding: 20px 16px; }
   .info-list > div { align-items: flex-start; }
   .info-list dd { max-width: 58%; overflow-wrap: anywhere; }
   .admin-topbar { min-height: 60px; padding-inline: 12px; }
   .admin-topbar > div { display: none; }
-  .admin-topbar .period-select { min-width: 0; width: calc(100% - 48px); margin-left: 0; }
   .admin-content { padding: 20px 12px; }
   .admin-page-title { align-items: flex-start; flex-wrap: wrap; }
   .admin-page-title h1 { font-size: 23px; }
   .admin-page-title > .btn, .title-actions { width: 100%; }
   .title-actions .btn { flex: 1; }
+  .admin-page-title .period-select-wrap { width: 100%; }
+  .admin-page-title .period-select-wrap .period-select { flex: 1; min-width: 0; width: 100%; }
   .dashboard-period-card { align-items: flex-start; flex-direction: column; padding: 19px; }
   .dashboard-period-card .btn { width: 100%; }
   .stat-grid { gap: 10px; }
@@ -913,8 +931,9 @@ svg { flex-shrink: 0; }
 
 /* Worksheet evaluation page: one table for all evaluated people */
 body:has(.worksheet-page) .page-container { max-width: none; padding: 22px 24px 40px; }
+body:has(.worksheet-page) .period-strip > div { max-width: none; padding-inline: 24px; }
 .worksheet-page .welcome-row { margin-bottom: 14px; }
-.worksheet-criteria-card { padding: 12px; margin-bottom: 14px; }
+.worksheet-criteria-card { padding: 12px; margin-bottom: 14px; border: 2px solid var(--primary); }
 .worksheet-history-notice { margin: 0 0 14px; }
 .worksheet-card { overflow: hidden; }
 .worksheet-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 14px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
@@ -931,14 +950,15 @@ body:has(.worksheet-page) .page-container { max-width: none; padding: 22px 24px 
 .criteria-panel-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-bottom: 10px; padding: 0 2px; }
 .criteria-panel-head strong { display: inline-flex; align-items: center; gap: 5px; color: #16385f; font-size: 13px; }
 .criteria-panel-head > span { color: #6a7f95; font-size: 12px; }
-.criteria-list-compact { grid-template-columns: repeat(auto-fit, minmax(min(215px, 100%), 1fr)); gap: 8px; }
-.criteria-list-compact article { padding: 8px 10px; background: #fff; border-color: #e2eaf3; border-radius: 10px; }
-.criteria-list-compact h3 { font-size: 12.5px; margin-bottom: 4px; line-height: 1.4; }
-.criteria-list-compact p { margin-bottom: 4px; font-size: 11px; }
-.criteria-list-compact dl { gap: 3px; }
-.criteria-list-compact dl > div { grid-template-columns: 74px minmax(0, 1fr); gap: 6px; }
-.criteria-list-compact .criteria-level { padding: 1px 5px; font-size: 10.5px; }
-.criteria-list-compact dd { margin: 0; font-size: 11.5px; line-height: 1.5; }
+.criteria-list.criteria-list-compact { grid-template-columns: repeat(auto-fit, minmax(min(215px, 100%), 1fr)); gap: 8px; }
+.criteria-list.criteria-list-compact article { padding: 8px 10px; background: #fff; border-color: #e2eaf3; border-radius: 10px; }
+.criteria-list.criteria-list-compact h3 { font-size: 12.5px; margin-bottom: 4px; line-height: 1.4; }
+.criteria-list.criteria-list-compact p { margin-bottom: 4px; font-size: 11px; }
+.criteria-list.criteria-list-compact dl { gap: 3px; }
+.criteria-list.criteria-list-compact dl > div { grid-template-columns: 44px minmax(0, 1fr); gap: 7px; align-items: start; }
+.criteria-list.criteria-list-compact .criteria-level { width: 100%; padding: 3px 2px; gap: 1px; border: 1px solid transparent; border-radius: 7px; font-size: 10.5px; line-height: 1.3; letter-spacing: .2px; }
+.criteria-list.criteria-list-compact .criteria-level small { font-size: 9px; letter-spacing: 0; }
+.criteria-list.criteria-list-compact dd { margin: 0; font-size: 12px; line-height: 1.55; }
 .worksheet-save-state { display: inline-flex; align-items: center; gap: 5px; color: #8795a5; font-size: 12px; white-space: nowrap; }
 .worksheet-save-state svg { color: var(--green); }
 .worksheet-save-state.is-pending { color: #9b6a13; }
@@ -1013,11 +1033,12 @@ body:has(.worksheet-page) .page-container { max-width: none; padding: 22px 24px 
 .criteria-list p { margin: 0 0 8px; color: #7b8da1; font-size: 12px; }
 .criteria-list dl { margin: 0; display: grid; gap: 5px; }
 .criteria-list dl > div { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 10px; align-items: start; }
-.criteria-level { padding: 3px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 600; text-align: center; white-space: nowrap; }
-.criteria-level.is-excellent { background: #eaf3ff; color: #165fb0; }
-.criteria-level.is-good { background: #e9f7f0; color: #126a49; }
-.criteria-level.is-average { background: #fff4df; color: #8f5c0c; }
-.criteria-level.is-poor { background: #fff0f1; color: #ab2e39; }
+.criteria-level { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 0; padding: 3px 6px; border-radius: 6px; font-size: 11px; font-weight: 600; line-height: 1.25; text-align: center; white-space: nowrap; }
+.criteria-level small { font-size: 9.5px; font-weight: 500; opacity: .82; }
+.criteria-level.is-excellent { background: linear-gradient(180deg, #f2f8ff, #e7f1ff); color: #165fb0; border-color: #cfe2fb; }
+.criteria-level.is-good { background: linear-gradient(180deg, #f1fbf6, #e4f5ec); color: #126a49; border-color: #c4e9d6; }
+.criteria-level.is-average { background: linear-gradient(180deg, #fff9ee, #fdefd8); color: #8f5c0c; border-color: #f3ddb6; }
+.criteria-level.is-poor { background: linear-gradient(180deg, #fff5f6, #fde7e9); color: #ab2e39; border-color: #f5c9ce; }
 .criteria-list dd { margin: 1px 0 0; color: #51657c; font-size: 12.5px; line-height: 1.6; }
 
 @media (max-width: 1000px) {
@@ -1032,6 +1053,7 @@ body:has(.worksheet-page) .page-container { max-width: none; padding: 22px 24px 
 }
 @media (max-width: 600px) {
   body:has(.worksheet-page) .page-container { padding: 18px 12px 80px; }
+  body:has(.worksheet-page) .period-strip > div { padding-inline: 12px; }
   .worksheet-page .welcome-row { margin-bottom: 14px; }
   .worksheet-criteria-card { padding: 8px; }
   .progress-criteria-panel { padding: 10px; }
@@ -1041,6 +1063,6 @@ body:has(.worksheet-page) .page-container { max-width: none; padding: 22px 24px 
   .worksheet-scroll { max-height: calc(100vh - 290px); min-height: 300px; }
   .worksheet-foot { padding: 10px 12px; }
   .worksheet-foot span:last-child { display: none; }
-  .criteria-list dl > div { grid-template-columns: 1fr; gap: 3px; }
-  .criteria-level { width: fit-content; }
+  .criteria-list dl > div, .criteria-list.criteria-list-compact dl > div { grid-template-columns: 1fr; gap: 3px; }
+  .criteria-level, .criteria-list.criteria-list-compact .criteria-level { width: fit-content; }
 }
