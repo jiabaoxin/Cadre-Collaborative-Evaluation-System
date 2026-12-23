@@ -10,7 +10,7 @@ import ExcelJS from 'exceljs';
 import { createApp } from '../src/app.js';
 import { openDatabase } from '../src/db.js';
 import { listEvaluationGroups, tasksForUser } from '../src/domain.js';
-import { ADMIN_PASSWORD, ADMIN_PHONE, INITIAL_PASSWORD, roster } from '../src/seed.js';
+import { ADMIN_PASSWORD, ADMIN_PHONE, DEFAULT_INITIAL_PASSWORD, INITIAL_PASSWORD, roster } from '../src/seed.js';
 
 const codes = ['response', 'closure', 'information', 'dispute', 'management'];
 const fullScores = (level = 'excellent') => codes.map((itemCode) => ({ itemCode, level, comment: `${itemCode}具体说明` }));
@@ -379,6 +379,8 @@ describe('干部协同评价后端（人员互评）', () => {
     assert.ok(invalidResponse.body.errors.length >= 1); assert.equal(invalidResponse.body.errors[0].row, 2);
     const valid = '姓名,手机号,部门全路径,岗位\n测试人员,13900000001,天瑞公司/技术中心,工程师';
     await admin.post('/api/admin/users/import').set('Content-Type', 'text/csv').send(valid).expect(201).expect((response) => assert.equal(response.body.imported, 1));
+    // CSV 未填初始密码时使用默认初始密码 Tr123456#
+    await request(app).post('/api/auth/login/password').send({ phone: '13900000001', password: DEFAULT_INITIAL_PASSWORD }).expect(200);
     const exported = await admin.get('/api/admin/results/export?periodId=1').expect(200).buffer().parse((res, callback) => {
       const chunks: Buffer[] = []; res.on('data', (chunk) => chunks.push(chunk)); res.on('end', () => callback(null, Buffer.concat(chunks)));
     });
@@ -403,5 +405,188 @@ describe('干部协同评价后端（人员互评）', () => {
     assert.equal(headerCell.border?.top?.style, 'thin');
     const audit = await admin.get('/api/admin/audit-logs').expect(200);
     assert.ok(audit.body.items.some((row: { action: string }) => row.action === '导出Excel'));
+  });
+
+  test('人员、部门、评价项与周期删除及关联数据保护', async () => {
+    const anchors = { excellent: '主动担当并整合资源', good: '能够配合推进事项', average: '需要提醒才能推进', poor: '拒绝担当并阻碍推进' };
+    // 部门下有人员时禁止删除，人员无评价记录可删除，随后部门可删除
+    const createdDept = await admin.post('/api/admin/departments').send({
+      name: '删除测试部', company: '测试公司', fullPath: '测试公司/删除测试部', sortOrder: 999, isActive: true,
+    }).expect(201);
+    const tempDeptId = createdDept.body.department.id;
+    const createdUser = await admin.post('/api/admin/users').send({
+      name: '待删除人员', phone: '13900008888', departmentId: tempDeptId, position: '测试岗', role: 'evaluator',
+    }).expect(201);
+    const tempUserId = createdUser.body.user.id;
+    const blockedDept = await admin.delete(`/api/admin/departments/${tempDeptId}`).expect(409);
+    assert.match(blockedDept.body.error, /仍有 1 名人员/);
+    await admin.delete(`/api/admin/users/${tempUserId}`).expect(200);
+    assert.equal(db.prepare('SELECT id FROM users WHERE id = ?').get(tempUserId), undefined);
+    await admin.delete(`/api/admin/departments/${tempDeptId}`).expect(200);
+    assert.equal(db.prepare('SELECT id FROM departments WHERE id = ?').get(tempDeptId), undefined);
+    // 有评价记录的人员、当前登录管理员均不可删除
+    const evaluatorMe = await evaluator.get('/api/me').expect(200);
+    const blockedUser = await admin.delete(`/api/admin/users/${evaluatorMe.body.user.id}`).expect(409);
+    assert.match(blockedUser.body.error, /评价记录/);
+    const adminMe = await admin.get('/api/me').expect(200);
+    await admin.delete(`/api/admin/users/${adminMe.body.user.id}`).expect(409);
+    // 评价项删除不影响已有周期快照
+    const tempItem = await admin.post('/api/admin/evaluation-items').send({
+      code: 'temp_delete_item', title: '待删除评价项', shortTitle: '待删项', prompt: '', sortOrder: 90, isActive: false, anchors,
+    }).expect(201);
+    const tempItemId = tempItem.body.item.id;
+    const periodWithSnapshot = await admin.post('/api/admin/periods').send({
+      year: 2031, quarter: 2, name: '评价项删除快照周期', startAt: '2031-04-01T00:00:00.000Z', endAt: '2031-06-30T23:59:59.000Z',
+      items: [{ ...tempItem.body.item, id: tempItemId }],
+    }).expect(201);
+    await admin.delete(`/api/admin/evaluation-items/${tempItemId}`).expect(200);
+    assert.equal(db.prepare('SELECT id FROM evaluation_items WHERE id = ?').get(tempItemId), undefined);
+    const snapshotAfterDelete = await admin.get(`/api/admin/periods/${periodWithSnapshot.body.period.id}/items`).expect(200);
+    assert.equal(snapshotAfterDelete.body.items.length, 1);
+    assert.equal(snapshotAfterDelete.body.items[0].code, 'temp_delete_item');
+    await admin.delete(`/api/admin/evaluation-items/${tempItemId}`).expect(404);
+    assert.equal((await admin.get('/api/admin/evaluation-items').expect(200)).body.items.some((item: { code: string }) => item.code === 'temp_delete_item'), false);
+    // 删除周期级联清理评价、评分明细与催办提醒
+    const deletePeriod = await admin.post('/api/admin/periods').send({
+      year: 2031, quarter: 3, name: '待删除周期', startAt: '2031-07-01T00:00:00.000Z', endAt: '2031-09-30T23:59:59.000Z',
+    }).expect(201);
+    const deletePeriodId = deletePeriod.body.period.id;
+    await admin.post(`/api/admin/periods/${deletePeriodId}/open`).expect(200);
+    await admin.post(`/api/admin/progress/users/${evaluatorMe.body.user.id}/remind?periodId=${deletePeriodId}`).expect(201);
+    const periodSnapshot = await admin.get(`/api/admin/periods/${deletePeriodId}/items`).expect(200);
+    const scores = periodSnapshot.body.items.map((item: { code: string }) => ({ itemCode: item.code, level: 'excellent', comment: `${item.code}删除周期测试说明` }));
+    const draft = await evaluator.put('/api/evaluations/draft').send({ ...basePayload(2), periodId: deletePeriodId, scores }).expect(200);
+    await evaluator.post(`/api/evaluations/${draft.body.evaluation.id}/submit`).expect(200);
+    const deleted = await admin.delete(`/api/admin/periods/${deletePeriodId}`).expect(200);
+    assert.equal(deleted.body.deleted.evaluationCount, 1);
+    assert.equal(deleted.body.deleted.submittedCount, 1);
+    assert.equal(db.prepare('SELECT id FROM periods WHERE id = ?').get(deletePeriodId), undefined);
+    assert.equal(Number((db.prepare('SELECT COUNT(*) AS count FROM evaluations WHERE period_id = ?').get(deletePeriodId) as { count: number }).count), 0);
+    assert.equal(Number((db.prepare('SELECT COUNT(*) AS count FROM evaluation_scores WHERE evaluation_id = ?').get(draft.body.evaluation.id) as { count: number }).count), 0);
+    assert.equal(Number((db.prepare('SELECT COUNT(*) AS count FROM reminders WHERE period_id = ?').get(deletePeriodId) as { count: number }).count), 0);
+    await admin.delete(`/api/admin/periods/${deletePeriodId}`).expect(404);
+    const audit = await admin.get('/api/admin/audit-logs?pageSize=100').expect(200);
+    for (const action of ['删除人员', '删除部门', '删除评价项', '删除周期']) {
+      assert.ok(audit.body.items.some((row: { action: string }) => row.action === action), `缺少审计记录：${action}`);
+    }
+  });
+
+  test('整表评价：一次读取全部被评人，批量保存草稿、逐行校验提交与已提交锁定', async () => {
+    const created = await admin.post('/api/admin/periods').send({
+      year: 2032, quarter: 1, name: '整表评价测试周期', startAt: '2032-01-01T00:00:00.000Z', endAt: '2032-03-31T23:59:59.000Z',
+    }).expect(201);
+    const periodId = created.body.period.id;
+    await admin.post(`/api/admin/periods/${periodId}/open`).expect(200);
+    const snapshot = await admin.get(`/api/admin/periods/${periodId}/items`).expect(200);
+    const items = snapshot.body.items as Array<{ code: string }>;
+    const agent = request.agent(app);
+    await agent.post('/api/auth/login/password').send({ phone: roster[0][2], password: INITIAL_PASSWORD }).expect(200);
+    await admin.get(`/api/evaluations/worksheet?periodId=${periodId}`).expect(403);
+    const sheet = await agent.get(`/api/evaluations/worksheet?periodId=${periodId}`).expect(200);
+    assert.equal(sheet.body.period.id, periodId);
+    assert.equal(sheet.body.items.length, items.length);
+    assert.equal(sheet.body.rows.length, expectedTargets(1));
+    assert.ok(sheet.body.rows.every((row: { status: string; scores: Array<{ level: string | null; comment: string }> }) =>
+      row.status === 'not_started' && row.scores.length === items.length &&
+      row.scores.every((score) => score.level === null && score.comment === '')));
+    const [first, second] = sheet.body.rows as Array<{ targetUserId: number; person: { name: string } }>;
+    const fullScoresFor = (comment: string) => items.map((item) => ({ itemCode: item.code, level: 'excellent', comment }));
+
+    // 一次请求保存多行草稿：第一行只填一项，第二行完整；未填行不产生记录。
+    const saved = await agent.put('/api/evaluations/worksheet').send({ periodId, rows: [
+      { targetUserId: first.targetUserId, scores: [{ itemCode: items[0].code, level: 'good', comment: '已及时回复并给出方案' }], positive: '协同积极', improvement: '', suggestion: '' },
+      { targetUserId: second.targetUserId, scores: fullScoresFor('具体事项说明内容足够十个字'), positive: '', improvement: '', suggestion: '' },
+    ] }).expect(200);
+    const savedFirst = saved.body.rows.find((row: { targetUserId: number }) => row.targetUserId === first.targetUserId);
+    const savedSecond = saved.body.rows.find((row: { targetUserId: number }) => row.targetUserId === second.targetUserId);
+    assert.equal(savedFirst.status, 'draft');
+    assert.equal(savedFirst.evaluationId > 0, true);
+    assert.equal(savedFirst.scores[0].level, 'good');
+    assert.equal(savedFirst.scores[0].comment, '已及时回复并给出方案');
+    assert.equal(savedFirst.scores[1].level, null);
+    assert.equal(savedFirst.positive, '协同积极');
+    assert.equal(savedSecond.status, 'draft');
+    assert.equal(saved.body.rows.filter((row: { status: string }) => row.status === 'draft').length, 2);
+    assert.equal(saved.body.rows.filter((row: { status: string }) => row.status === 'not_started').length, expectedTargets(1) - 2);
+
+    // 缺项行提交失败并返回原因，不影响同批次其他行。
+    const mixedSubmit = await agent.post('/api/evaluations/worksheet/submit').send({
+      periodId,
+      rows: [
+        { targetUserId: first.targetUserId, scores: [{ itemCode: items[0].code, level: 'excellent', comment: '具体事项说明内容足够十个字' }] },
+        { targetUserId: second.targetUserId, scores: fullScoresFor('具体事项说明内容足够十个字') },
+      ],
+      targetUserIds: [first.targetUserId, second.targetUserId],
+    }).expect(200);
+    assert.deepEqual(mixedSubmit.body.results.map((result: { targetUserId: number; ok: boolean }) => [result.targetUserId, result.ok]), [[first.targetUserId, false], [second.targetUserId, true]]);
+    assert.match(mixedSubmit.body.results[0].error, /完成全部评价项目/);
+    const submittedSecond = mixedSubmit.body.rows.find((row: { targetUserId: number }) => row.targetUserId === second.targetUserId);
+    assert.equal(submittedSecond.status, 'submitted');
+    assert.equal(submittedSecond.totalScore, items.length * 3);
+    assert.ok(submittedSecond.submittedAt);
+
+    // 优秀/较差缺少不少于10字的具体事项说明时不能提交。
+    const shortDetail = await agent.post('/api/evaluations/worksheet/submit').send({
+      periodId,
+      rows: [{ targetUserId: first.targetUserId, scores: items.map((item, index) => ({ itemCode: item.code, level: index === 0 ? 'excellent' : 'good', comment: '太短' })) }],
+      targetUserIds: [first.targetUserId],
+    }).expect(200);
+    assert.equal(shortDetail.body.results[0].ok, false);
+    assert.match(shortDetail.body.results[0].error, /优秀或较差/);
+    // 失败后整行内容仍作为草稿保留（评分已写入，说明保留原文）。
+    const afterFailed = shortDetail.body.rows.find((row: { targetUserId: number }) => row.targetUserId === first.targetUserId);
+    assert.equal(afterFailed.status, 'draft');
+    assert.equal(afterFailed.scores[0].level, 'excellent');
+
+    // 已提交行不能再通过整表保存或再次提交修改。
+    await agent.put('/api/evaluations/worksheet').send({ periodId, rows: [
+      { targetUserId: second.targetUserId, scores: fullScoresFor('再次修改已提交内容说明十个字') },
+    ] }).expect(409);
+    const retrySubmitted = await agent.post('/api/evaluations/worksheet/submit').send({
+      periodId, rows: [{ targetUserId: second.targetUserId, scores: fullScoresFor('再次修改已提交内容说明十个字') }], targetUserIds: [second.targetUserId],
+    }).expect(200);
+    assert.equal(retrySubmitted.body.results[0].ok, false);
+    assert.match(retrySubmitted.body.results[0].error, /已提交/);
+
+    // 只能提交任务列表内的人员（本人不在列表内），重复人员 ID 整表保存返回 400。
+    await agent.put('/api/evaluations/worksheet').send({ periodId, rows: [
+      { targetUserId: 1, scores: fullScoresFor('试图评价本人说明十个字内容') },
+    ] }).expect(403);
+    await agent.put('/api/evaluations/worksheet').send({ periodId, rows: [
+      { targetUserId: first.targetUserId, scores: fullScoresFor('重复测试说明十个字内容') },
+      { targetUserId: first.targetUserId, scores: fullScoresFor('重复测试说明十个字内容') },
+    ] }).expect(400);
+    const forbiddenSubmit = await agent.post('/api/evaluations/worksheet/submit').send({
+      periodId, targetUserIds: [1],
+    }).expect(200);
+    assert.equal(forbiddenSubmit.body.results[0].ok, false);
+    assert.match(forbiddenSubmit.body.results[0].error, /任务列表/);
+
+    // 周期关闭后整表保存与提交均被拒绝。
+    await admin.post(`/api/admin/periods/${periodId}/close`).expect(200);
+    await agent.put('/api/evaluations/worksheet').send({ periodId, rows: [
+      { targetUserId: first.targetUserId, scores: fullScoresFor('关闭后保存测试说明十个字') },
+    ] }).expect(409);
+    await agent.post('/api/evaluations/worksheet/submit').send({ periodId, targetUserIds: [first.targetUserId] }).expect(409);
+  });
+
+  test('停用人员自动排在人员列表最后，新增部门排序默认顺延', async () => {
+    const before = await admin.get('/api/admin/departments').expect(200);
+    const maxSort = Math.max(...(before.body.items as Array<{ sortOrder: number }>).map((item) => item.sortOrder));
+    const createdDept = await admin.post('/api/admin/departments').send({
+      name: '排序顺延测试部', company: '测试公司', fullPath: '测试公司/排序顺延测试部', isActive: true,
+    }).expect(201);
+    assert.equal(createdDept.body.department.sortOrder, maxSort + 1);
+    const createdUser = await admin.post('/api/admin/users').send({
+      name: '停用排序测试', phone: '13900007777', departmentId: createdDept.body.department.id, position: '测试岗', role: 'evaluator', isActive: true,
+    }).expect(201);
+    await admin.put(`/api/admin/users/${createdUser.body.user.id}`).send({ isActive: false }).expect(200);
+    const list = await admin.get('/api/admin/users').expect(200);
+    const items = list.body.items as Array<{ id: number; isActive: boolean }>;
+    assert.equal(items[items.length - 1].id, createdUser.body.user.id);
+    const firstInactive = items.findIndex((item) => !item.isActive);
+    assert.ok(firstInactive >= 0 && items.slice(firstInactive).every((item) => !item.isActive));
+    await admin.delete(`/api/admin/users/${createdUser.body.user.id}`).expect(200);
+    await admin.delete(`/api/admin/departments/${createdDept.body.department.id}`).expect(200);
   });
 });

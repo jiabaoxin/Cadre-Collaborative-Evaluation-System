@@ -1,6 +1,6 @@
 import { createContext, forwardRef, useCallback, useContext, useEffect, useId, useMemo, useState } from 'react';
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, TextareaHTMLAttributes } from 'react';
-import { AlertCircle, CheckCircle2, ChevronLeft, ChevronRight, Inbox, LoaderCircle, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, ChevronLeft, ChevronRight, Eye, EyeOff, Inbox, LoaderCircle, X } from 'lucide-react';
 
 export function Button({ variant = 'primary', size = 'md', loading, children, className = '', disabled, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: 'primary' | 'secondary' | 'ghost' | 'danger'; size?: 'sm' | 'md'; loading?: boolean;
@@ -13,6 +13,18 @@ export function Button({ variant = 'primary', size = 'md', loading, children, cl
 export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement> & { invalid?: boolean }>(
   function Input({ className = '', invalid, ...props }, ref) {
     return <input ref={ref} className={`input ${invalid ? 'is-invalid' : ''} ${className}`} aria-invalid={invalid || undefined} {...props} />;
+  },
+);
+
+export const PasswordInput = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement> & { invalid?: boolean }>(
+  function PasswordInput({ className = '', invalid, ...props }, ref) {
+    const [visible, setVisible] = useState(false);
+    return <div className="password-wrap">
+      <input ref={ref} className={`input ${invalid ? 'is-invalid' : ''} ${className}`} aria-invalid={invalid || undefined} {...props} type={visible ? 'text' : 'password'} />
+      <button type="button" className="input-action" onClick={() => setVisible((value) => !value)} aria-label={visible ? '隐藏密码' : '显示密码'} title={visible ? '隐藏密码' : '显示密码'}>
+        {visible ? <EyeOff size={17} /> : <Eye size={17} />}
+      </button>
+    </div>;
   },
 );
 

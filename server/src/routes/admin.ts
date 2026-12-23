@@ -7,7 +7,7 @@ import { requireAdmin } from '../auth.js';
 import { departmentById, evaluationGroupByPath, evaluationPersonById, groupAsDepartment, groupPathForUser, listDepartments, listEvaluationGroups, periodById, periodItems, rounded, tasksForUser, toPeriod, toUser, userById } from '../domain.js';
 import { transaction } from '../db.js';
 import { asyncRoute, audit, bodyObject, fail, now, pageParams, phone, requiredId, text } from '../http.js';
-import { currentItems, defaultScores, INITIAL_PASSWORD } from '../seed.js';
+import { currentItems, defaultScores, DEFAULT_INITIAL_PASSWORD } from '../seed.js';
 import { hashPassword } from '../security.js';
 import { getEvaluation } from './evaluations.js';
 import { buildResultsWorkbook } from '../resultsExport.js';
@@ -232,7 +232,7 @@ export function createAdminRouter(db: DatabaseSync) {
     }
     const rows = db.prepare(`SELECT u.*, d.name AS department_name, d.full_path AS department_path, d.company,
         d.sort_order AS department_sort FROM users u LEFT JOIN departments d ON d.id = u.department_id
-      WHERE ${conditions.join(' AND ')} ORDER BY u.role DESC, d.sort_order, u.id`).all(...values) as unknown as Array<Record<string, unknown>>;
+      WHERE ${conditions.join(' AND ')} ORDER BY u.is_active DESC, u.role DESC, d.sort_order, u.id`).all(...values) as unknown as Array<Record<string, unknown>>;
     const all = rows.map((row) => ({ ...toUser(row), isActive: Boolean(row.is_active), createdAt: String(row.created_at), updatedAt: String(row.updated_at) }));
     const page = Math.max(1, Number(req.query.page) || 1);
     const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize) || 100));
@@ -249,7 +249,7 @@ export function createAdminRouter(db: DatabaseSync) {
       if (!departmentId) fail(400, '评价人必须选择所属部门');
       departmentById(db, departmentId);
     }
-    const password = body.password == null || body.password === '' ? INITIAL_PASSWORD : text(body.password, '初始密码', { required: true });
+    const password = body.password == null || body.password === '' ? DEFAULT_INITIAL_PASSWORD : text(body.password, '初始密码', { required: true });
     if (password.length < 8) fail(400, '初始密码至少8个字符');
     if (db.prepare('SELECT id FROM users WHERE phone = ?').get(login)) fail(409, '手机号已存在');
     const timestamp = now();
@@ -285,7 +285,7 @@ export function createAdminRouter(db: DatabaseSync) {
   router.post('/users/:id/reset-password', (req, res) => {
     const id = requiredId(req.params.id); const body = bodyObject(req);
     if (!db.prepare('SELECT id FROM users WHERE id = ?').get(id)) fail(404, '人员不存在');
-    const password = body.password == null || body.password === '' ? INITIAL_PASSWORD : text(body.password, '新密码', { required: true });
+    const password = body.password == null || body.password === '' ? DEFAULT_INITIAL_PASSWORD : text(body.password, '新密码', { required: true });
     if (password.length < 8 || password.length > 100) fail(400, '新密码长度应为8至100个字符');
     db.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?').run(hashPassword(password), now(), id);
     db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
@@ -295,12 +295,20 @@ export function createAdminRouter(db: DatabaseSync) {
 
   router.delete('/users/:id', (req, res) => {
     const id = requiredId(req.params.id);
-    if (id === req.user!.id) fail(409, '不能停用当前管理员账号');
-    const result = db.prepare('UPDATE users SET is_active = 0, updated_at = ? WHERE id = ?').run(now(), id);
-    if (!result.changes) fail(404, '人员不存在');
-    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
-    audit(db, req, '停用人员', 'user', id);
-    res.json({ message: '人员已停用' });
+    if (id === req.user!.id) fail(409, '不能删除当前登录账号');
+    const user = db.prepare('SELECT id, name, phone, role FROM users WHERE id = ?').get(id) as { id: number; name: string; phone: string; role: string } | undefined;
+    if (!user) fail(404, '人员不存在');
+    const evaluationCount = Number((db.prepare('SELECT COUNT(*) AS count FROM evaluations WHERE evaluator_id = ? OR target_user_id = ?').get(id, id) as { count: number }).count);
+    if (evaluationCount > 0) fail(409, `该人员已有 ${evaluationCount} 条评价记录，无法删除，请改为停用账号`);
+    transaction(db, () => {
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+      db.prepare('DELETE FROM reminders WHERE user_id = ?').run(id);
+      db.prepare('UPDATE reminders SET created_by = NULL WHERE created_by = ?').run(id);
+      db.prepare('UPDATE audit_logs SET actor_user_id = NULL WHERE actor_user_id = ?').run(id);
+      db.prepare('DELETE FROM users WHERE id = ?').run(id);
+      audit(db, req, '删除人员', 'user', id, { name: user.name, phone: user.phone, role: user.role });
+    });
+    res.json({ message: '人员已删除' });
   });
 
   router.post('/users/import', (req, res) => {
@@ -327,7 +335,7 @@ export function createAdminRouter(db: DatabaseSync) {
         const department = db.prepare('SELECT id FROM departments WHERE full_path = ? AND is_active = 1').get(path) as { id: number } | undefined;
         if (!department) fail(400, '部门全路径不存在或已停用');
         const role = index.role >= 0 && row[index.role] ? roleValue(row[index.role]) : 'evaluator';
-        const password = index.password >= 0 && row[index.password] ? row[index.password] : INITIAL_PASSWORD;
+        const password = index.password >= 0 && row[index.password] ? row[index.password] : DEFAULT_INITIAL_PASSWORD;
         if (password.length < 8) fail(400, '初始密码至少8个字符');
         prepared.push({ line, name, phone: login, departmentId: Number(department.id), position: index.position >= 0 ? row[index.position] : '', role, password });
       } catch (error) { errors.push({ line, row: line, error: error instanceof Error ? error.message : '数据格式不正确' }); }
@@ -354,7 +362,9 @@ export function createAdminRouter(db: DatabaseSync) {
     const fullPath = text(body.fullPath, '部门全路径', { required: true, max: 500 });
     const evaluationGroup = body.evaluationGroupPath == null || body.evaluationGroupPath === '' ? fullPath : text(body.evaluationGroupPath, '互评组路径', { required: true, max: 500 });
     if (db.prepare('SELECT id FROM departments WHERE full_path = ?').get(fullPath)) fail(409, '部门全路径已存在');
-    const timestamp = now(); const sortOrder = Number(body.sortOrder ?? 0);
+    const timestamp = now();
+    const autoSortOrder = Number((db.prepare('SELECT COALESCE(MAX(sort_order), 0) + 1 AS next FROM departments').get() as { next: number }).next);
+    const sortOrder = body.sortOrder == null || body.sortOrder === '' ? autoSortOrder : Number(body.sortOrder);
     if (!Number.isFinite(sortOrder)) fail(400, '排序值格式不正确');
     const result = db.prepare(`INSERT INTO departments (name, company, full_path, evaluation_group_path, sort_order, is_active, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(name, company, fullPath, evaluationGroup, sortOrder, booleanValue(body.isActive) ? 1 : 0, timestamp, timestamp);
@@ -378,8 +388,16 @@ export function createAdminRouter(db: DatabaseSync) {
     audit(db, req, '修改部门', 'department', id, { fullPath, evaluationGroupPath: evaluationGroup }); res.json({ department: departmentById(db, id) });
   });
   router.delete('/departments/:id', (req, res) => {
-    const id = requiredId(req.params.id); const result = db.prepare('UPDATE departments SET is_active = 0, updated_at = ? WHERE id = ?').run(now(), id);
-    if (!result.changes) fail(404, '部门不存在'); audit(db, req, '停用部门', 'department', id); res.json({ message: '部门已停用' });
+    const id = requiredId(req.params.id);
+    const department = db.prepare('SELECT id, name, full_path FROM departments WHERE id = ?').get(id) as { id: number; name: string; full_path: string } | undefined;
+    if (!department) fail(404, '部门不存在');
+    const userCount = Number((db.prepare('SELECT COUNT(*) AS count FROM users WHERE department_id = ?').get(id) as { count: number }).count);
+    if (userCount > 0) fail(409, `该部门下仍有 ${userCount} 名人员（含已停用），请先调整人员所属部门后再删除`);
+    const evaluationCount = Number((db.prepare('SELECT COUNT(*) AS count FROM evaluations WHERE target_department_id = ?').get(id) as { count: number }).count);
+    if (evaluationCount > 0) fail(409, '该部门存在历史评价记录，无法删除，请改为停用部门');
+    db.prepare('DELETE FROM departments WHERE id = ?').run(id);
+    audit(db, req, '删除部门', 'department', id, { name: department.name, fullPath: department.full_path });
+    res.json({ message: '部门已删除' });
   });
 
   router.get('/evaluation-items', (_req, res) => {
@@ -410,6 +428,14 @@ export function createAdminRouter(db: DatabaseSync) {
       .run(item.title, item.shortTitle, item.prompt, item.sortOrder, JSON.stringify(item.anchors), active ? 1 : 0, id);
     audit(db, req, '修改评价项', 'evaluation_item', id, { code: previous.code, isActive: active });
     res.json({ item: itemWithState(db.prepare('SELECT * FROM evaluation_items WHERE id = ?').get(id) as Record<string, unknown>) });
+  });
+  router.delete('/evaluation-items/:id', (req, res) => {
+    const id = requiredId(req.params.id, '评价项ID');
+    const row = db.prepare('SELECT id, code, title FROM evaluation_items WHERE id = ?').get(id) as { id: number; code: string; title: string } | undefined;
+    if (!row) fail(404, '评价项不存在');
+    db.prepare('DELETE FROM evaluation_items WHERE id = ?').run(id);
+    audit(db, req, '删除评价项', 'evaluation_item', id, { code: row.code, title: row.title });
+    res.json({ message: '评价项已删除' });
   });
 
   router.get('/periods', (_req, res) => res.json({ items: allPeriods(db) }));
@@ -461,6 +487,25 @@ export function createAdminRouter(db: DatabaseSync) {
     });
     audit(db, req, '修改周期', 'period', id);
     res.json({ period: periodById(db, id), items: periodItems(db, id) });
+  });
+  router.delete('/periods/:id', (req, res) => {
+    const id = requiredId(req.params.id, '周期ID');
+    const row = db.prepare('SELECT id, name, year, quarter, status FROM periods WHERE id = ?').get(id) as { id: number; name: string; year: number; quarter: number; status: string } | undefined;
+    if (!row) fail(404, '评价周期不存在');
+    const counts = db.prepare(`SELECT
+        (SELECT COUNT(*) FROM evaluations WHERE period_id = ?) AS evaluations,
+        (SELECT COUNT(*) FROM evaluations WHERE period_id = ? AND status = 'submitted') AS submitted,
+        (SELECT COUNT(*) FROM reminders WHERE period_id = ?) AS reminders`)
+      .get(id, id, id) as { evaluations: number; submitted: number; reminders: number };
+    transaction(db, () => {
+      db.prepare('DELETE FROM reminders WHERE period_id = ?').run(id);
+      db.prepare('DELETE FROM evaluation_scores WHERE evaluation_id IN (SELECT id FROM evaluations WHERE period_id = ?)').run(id);
+      db.prepare('DELETE FROM evaluations WHERE period_id = ?').run(id);
+      db.prepare('DELETE FROM periods WHERE id = ?').run(id);
+      audit(db, req, '删除周期', 'period', id, { name: row.name, year: row.year, quarter: row.quarter, status: row.status,
+        evaluationCount: Number(counts.evaluations), submittedCount: Number(counts.submitted), reminderCount: Number(counts.reminders) });
+    });
+    res.json({ message: '周期已删除', deleted: { id, name: row.name, evaluationCount: Number(counts.evaluations), submittedCount: Number(counts.submitted) } });
   });
   router.post('/periods/:id/open', (req, res) => {
     const id = requiredId(req.params.id);

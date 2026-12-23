@@ -92,6 +92,31 @@ export interface EvaluationTask {
   updatedAt: string | null;
 }
 
+export interface WorksheetRow extends EvaluationTask {
+  scores: ScoreInput[];
+  positive: string;
+  improvement: string;
+  suggestion: string;
+  returnReason: string | null;
+  submittedAt: string | null;
+}
+
+export interface WorksheetData {
+  period: Period;
+  items: EvaluationItem[];
+  rows: WorksheetRow[];
+}
+
+export interface WorksheetSubmitResult {
+  targetUserId: number;
+  ok: boolean;
+  error?: string;
+}
+
+export interface WorksheetSubmitResponse extends WorksheetData {
+  results: WorksheetSubmitResult[];
+}
+
 export interface ScoreInput {
   itemCode: string;
   level: LevelKey | null;

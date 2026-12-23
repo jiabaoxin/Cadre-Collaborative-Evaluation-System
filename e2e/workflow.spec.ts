@@ -25,47 +25,45 @@ test('演示验证码登录与登录页视觉检查', async ({ page }) => {
   await expect(page.getByText('演示模式', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '一键填入' }).click();
   await page.getByTestId('code-login-submit').click();
-  await expect(page.getByTestId('task-card')).toHaveCount(32);
+  await expect(page.locator('.worksheet-row')).toHaveCount(32);
   await logout(page);
 });
 
 test('互评、五维图、管理进度、导出与结果发布完整流程', async ({ page }) => {
   const request = page.request;
-  // 王峰评价技术中心（梁三龙所在部门），验证真实名单账号和填写流程。
+  // 王峰评价技术中心（梁三龙所在部门），验证真实名单账号和整表下拉填写流程。
   await login(page, '18729292658', 'Tr@123456');
-  await expect(page.getByTestId('task-card')).toHaveCount(32);
+  await expect(page.locator('.worksheet-row')).toHaveCount(32);
   await page.screenshot({ path: 'test-results/person-home-desktop.png', fullPage: true });
-  const target = page.getByTestId('task-card').filter({ hasText: '梁三龙' });
+  const target = page.locator('.worksheet-row').filter({ hasText: '梁三龙' });
   await expect(target).toHaveCount(1);
-  if (await target.evaluate((element) => element.tagName === 'BUTTON')) await target.click();
-  else await target.getByRole('button').click();
-  await expect(page.getByTestId('submit-evaluation')).toBeVisible();
-  await expect(page.getByTestId('reason-input')).toHaveCount(0);
+  const targetSelects = target.locator('select[data-testid^="score-select-"]');
+  await expect(targetSelects).toHaveCount(5);
+  for (let index = 0; index < 5; index += 1) await targetSelects.nth(index).selectOption('excellent');
+  await expect(page.getByTestId('worksheet-save-state')).toContainText('草稿已自动保存');
   await page.screenshot({ path: 'test-results/person-form-desktop.png', fullPage: true });
-
-  const excellent = page.locator('[data-testid^="rating-"][data-testid$="-excellent"]');
-  await expect(excellent).toHaveCount(5);
-  for (let index = 0; index < 5; index += 1) await excellent.nth(index).click();
-  await page.getByTestId('submit-evaluation').click();
-  await expect(page.locator('.form-error')).toContainText('选择了优秀或较差');
-  const comments = page.locator('textarea[id^="comment-"]');
+  await page.getByTestId('submit-all').click();
+  await expect(page.getByRole('dialog')).toContainText('说明还需 10 字');
+  await page.getByRole('dialog').getByRole('button', { name: '返回检查' }).click();
+  const comments = target.locator('textarea[data-testid^="score-comment-"]');
   await expect(comments).toHaveCount(5);
   await comments.first().fill('一二三四五六七八九');
   for (let index = 1; index < 5; index += 1) await comments.nth(index).fill('协同反馈及时，交付成果完整，具体事实依据充分。');
-  await page.getByTestId('submit-evaluation').click();
-  await expect(page.locator('.form-error')).toContainText('10');
+  await expect(page.getByTestId('worksheet-save-state')).toContainText('草稿已自动保存');
+  await page.getByTestId('submit-all').click();
+  await expect(page.getByRole('dialog')).toContainText('说明还需 1 字');
+  await page.getByRole('dialog').getByRole('button', { name: '返回检查' }).click();
   await comments.first().fill('协同反馈及时，交付成果完整，具体事实依据充分。');
-  await Promise.all([
-    page.waitForResponse((response) => response.url().includes('/api/evaluations/draft') && response.request().method() === 'PUT'),
-    page.getByTestId('save-draft').click(),
-  ]);
+  await expect(page.getByTestId('worksheet-save-state')).toContainText('草稿已自动保存');
   await page.reload();
   await expect(page.getByTestId('reason-input')).toHaveCount(0);
-  await expect(page.locator('textarea[id^="comment-"]').first()).toHaveValue('协同反馈及时，交付成果完整，具体事实依据充分。');
+  const reloadedTarget = page.locator('.worksheet-row').filter({ hasText: '梁三龙' });
+  await expect(reloadedTarget.locator('textarea[data-testid^="score-comment-"]').first()).toHaveValue('协同反馈及时，交付成果完整，具体事实依据充分。');
   await expect(page.getByTestId('five-dimension-radar')).toHaveCount(0);
 
-  await page.getByTestId('submit-evaluation').click();
-  await page.getByTestId('confirm-submit').click();
+  await page.getByTestId('submit-all').click();
+  await page.getByTestId('confirm-worksheet-submit').click();
+  await expect(page.locator('.worksheet-row').filter({ hasText: '梁三龙' })).toContainText('已提交');
   await expect(page.getByText('评价已提交，感谢您的反馈')).toBeVisible();
   await expect(page.getByTestId('five-dimension-radar')).toHaveCount(0);
   await logout(page);
@@ -186,18 +184,19 @@ test('多开放周期切换、历史表单只读与历史结果切换', async ({
   await login(page, '18729292658', 'Tr@123456');
   await expect(page.getByTestId('period-switcher')).toHaveValue(String(q1.id));
   await page.getByTestId('period-switcher').selectOption(String(custom.id));
-  await expect(page.getByTestId('task-card')).toHaveCount(32);
-  await page.getByTestId('task-card').filter({ hasText: '梁三龙' }).click();
-  await expect(page.locator('[data-testid^="rating-"][data-testid$="-excellent"]')).toHaveCount(6);
+  await expect(page.locator('.worksheet-row')).toHaveCount(32);
+  const customTarget = page.locator('.worksheet-row').filter({ hasText: '梁三龙' });
+  await expect(customTarget.locator('select[data-testid^="score-select-"]')).toHaveCount(6);
   await expect(page.getByTestId('reason-input')).toHaveCount(0);
   await expect(page.getByTestId('five-dimension-radar')).toHaveCount(0);
 
   await page.goto(`/?periodId=${historical.id}`);
   await expect(page.getByTestId('period-switcher')).toHaveValue(String(historical.id));
-  await page.getByTestId('task-card').filter({ hasText: '梁三龙' }).click();
   await expect(page.getByText('本周期已关闭', { exact: false }).first()).toBeVisible();
-  await expect(page.getByTestId('save-draft')).toHaveCount(0);
-  await expect(page.getByTestId('submit-evaluation')).toHaveCount(0);
+  await expect(page.locator('.worksheet-row')).toHaveCount(32);
+  await expect(page.getByTestId('save-worksheet')).toHaveCount(0);
+  await expect(page.getByTestId('submit-all')).toHaveCount(0);
+  await expect(page.locator('.worksheet-select').first()).toBeDisabled();
 
   await logout(page);
   await login(page, '18531243057', 'Tr@123456');

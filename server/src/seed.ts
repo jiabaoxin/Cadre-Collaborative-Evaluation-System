@@ -4,6 +4,8 @@ import type { EvaluationItem, LevelKey } from '@cadre/shared';
 import { hashPassword } from './security.js';
 
 export const INITIAL_PASSWORD = 'Tr@123456';
+/** 管理后台新增人员、重置密码及 CSV 导入未指定密码时的默认初始密码。 */
+export const DEFAULT_INITIAL_PASSWORD = 'Tr123456#';
 export const ADMIN_PHONE = '13800000000';
 export const ADMIN_PASSWORD = 'Admin@123456';
 
