@@ -80,14 +80,14 @@ WECOM_ENABLED=true
 WECOM_CORP_ID=企业ID
 WECOM_AGENT_ID=应用AgentId
 WECOM_SECRET=应用Secret
-WECOM_BASE_URL=http://mail.trqcns.com:4029
+WECOM_BASE_URL=http://mail.xxxx.com:4029
 ```
 
 企业微信管理后台的同一个自建应用需要设置：
 
-1. 应用主页：`http://mail.trqcns.com:4029/`。
-2. 网页授权可信域名：`mail.trqcns.com:4029`；扫码登录如需单独配置“企业微信授权登录”，授权回调域同样设置为该域名及端口。
-3. 企业可信 IP：实际 API 出口 IP，本部署为 `222.90.144.186`。
+1. 应用主页：`http://mail.xxxx.com:4029/`。
+2. 网页授权可信域名：`mail.xxxx.com:4029`；扫码登录如需单独配置“企业微信授权登录”，授权回调域同样设置为该域名及端口。
+3. 企业可信 IP：实际 API 出口 IP，本部署为 `xxxxx`。
 4. 应用可见范围：包含需要登录和接收催办通知的成员。
 
 统一授权回调地址为 `/api/auth/wecom/callback`。域名校验文件放在 `client/public/`，构建后会复制到 `client/dist/`，可通过站点根路径直接访问。当前校验文件为 `WW_verify_xdaVk9PpsUOtAD3F.txt`。
