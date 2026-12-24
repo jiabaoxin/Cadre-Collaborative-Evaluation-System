@@ -4,7 +4,7 @@ import type { Request } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import { LEVELS } from '@cadre/shared';
 import type { EvaluationItem, LevelKey, Period } from '@cadre/shared';
-import { requireAdmin } from '../auth.js';
+import { requireAdmin, revokeUserSessions } from '../auth.js';
 import { departmentById, evaluationGroupByPath, evaluationPersonById, groupAsDepartment, groupPathForUser, listDepartments, listEvaluationGroups, periodById, periodItems, rounded, tasksForUser, toPeriod, toUser, userById } from '../domain.js';
 import { transaction } from '../db.js';
 import { asyncRoute, audit, bodyObject, fail, HttpError, now, pageParams, phone, requiredId, text } from '../http.js';
@@ -328,13 +328,20 @@ export function createAdminRouter(db: DatabaseSync) {
     const old = db.prepare('SELECT * FROM users WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     if (!old) fail(404, '人员不存在');
     if (isDirectoryManaged(db, id)) {
-      if (body.role !== undefined && body.role !== old.role) fail(400, '企业微信人员的管理员权限需使用独立管理员账号维护');
       if (body.wecomUserId !== undefined || body.name !== undefined || body.phone !== undefined || body.departmentId !== undefined || body.position !== undefined) fail(400, '该人员资料由企业微信维护，请使用同步企业微信更新');
+      const role = body.role == null ? String(old.role) as 'admin' | 'evaluator' : roleValue(body.role);
+      const departmentId = old.department_id == null ? null : Number(old.department_id);
+      if (role === 'evaluator') { if (!departmentId) fail(400, '评价人必须选择所属部门'); departmentById(db, departmentId); }
       const active = body.isActive == null ? Boolean(old.is_active) : booleanValue(body.isActive);
-      if (id === req.user!.id && !active) fail(409, '不能停用当前管理员账号');
-      db.prepare('UPDATE users SET is_active=?,updated_at=? WHERE id=?').run(active ? 1 : 0, now(), id);
-      if (!active) db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
-      audit(db, req, '修改企业微信人员账号状态', 'user', id, { isActive: active });
+      if (id === req.user!.id && (!active || role !== 'admin')) fail(409, '不能停用或降级当前管理员账号');
+      const roleChanged = role !== String(old.role);
+      transaction(db, () => {
+        db.prepare('UPDATE users SET role=?,is_active=?,updated_at=? WHERE id=?').run(role, active ? 1 : 0, now(), id);
+        if (role !== 'evaluator') db.prepare('DELETE FROM personnel_group_members WHERE user_id=?').run(id);
+        if (roleChanged) revokeUserSessions(db, id);
+        else if (!active) db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
+        audit(db, req, '修改企业微信人员权限', 'user', id, { role, isActive: active });
+      });
       res.json({ user: userById(db, id) }); return;
     }
     const oldPhone = String(old.phone);
@@ -346,6 +353,7 @@ export function createAdminRouter(db: DatabaseSync) {
       if (duplicate) fail(409, '手机号已存在');
     }
     const role = body.role == null ? String(old.role) as 'admin' | 'evaluator' : roleValue(body.role);
+    const roleChanged = role !== String(old.role);
     const departmentId = body.departmentId === undefined ? (old.department_id == null ? null : Number(old.department_id)) :
       body.departmentId == null || body.departmentId === '' ? null : requiredId(String(body.departmentId), '部门ID');
     if (role === 'evaluator') { if (!departmentId) fail(400, '评价人必须选择所属部门'); departmentById(db, departmentId); }
@@ -359,7 +367,8 @@ export function createAdminRouter(db: DatabaseSync) {
           body.position == null ? String(old.position) : text(body.position, '岗位', { max: 100 }), active ? 1 : 0, now(), id);
       updateWecomBinding(db, req, id, body.wecomUserId);
       if (role !== 'evaluator') db.prepare('DELETE FROM personnel_group_members WHERE user_id=?').run(id);
-      if (!active || bindingChanged) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+      if (roleChanged) revokeUserSessions(db, id);
+      else if (!active || bindingChanged) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
       audit(db, req, '修改人员', 'user', id, { phone: enteredPhone, isActive: active, ...(body.wecomUserId !== undefined ? { wecomBindingUpdated: true } : {}) });
     });
     res.json({ user: userById(db, id) });

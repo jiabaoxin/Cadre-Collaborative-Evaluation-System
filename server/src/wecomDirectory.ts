@@ -115,7 +115,7 @@ export function applyWecomDirectory(db: DatabaseSync, corpId: string, source: We
       bindWecomUser(db, user.id, corpId, candidate.wecom_user_id);
     }
     const bound = db.prepare(`SELECT u.id AS local_user_id,u.phone,d.* FROM users u JOIN wecom_bindings b ON b.user_id=u.id JOIN wecom_directory d
-      ON d.corp_id=b.corp_id AND d.wecom_user_id=b.wecom_user_id COLLATE NOCASE WHERE b.corp_id=? AND u.role='evaluator'`).all(corpId) as unknown as Array<DirectoryRow & { local_user_id: number; phone: string }>;
+      ON d.corp_id=b.corp_id AND d.wecom_user_id=b.wecom_user_id COLLATE NOCASE WHERE b.corp_id=?`).all(corpId) as unknown as Array<DirectoryRow & { local_user_id: number; phone: string }>;
     for (const row of bound) {
       const phone = /^1[3-9]\d{9}$/.test(row.mobile) && !db.prepare('SELECT 1 FROM users WHERE phone=? AND id!=?').get(row.mobile, row.local_user_id) ? row.mobile : row.phone;
       db.prepare(`UPDATE users SET name=?,phone=?,department_id=?,position=?,is_active=CASE WHEN ?=0 THEN 0 ELSE is_active END,updated_at=? WHERE id=?`)

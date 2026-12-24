@@ -36,6 +36,13 @@ export function startSession(db: DatabaseSync, req: Request, res: Response, user
   db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(createdAt);
 }
 
+export function revokeUserSessions(db: DatabaseSync, userId: number): void {
+  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+  db.prepare(`DELETE FROM wecom_member_sessions WHERE member_id IN (
+    SELECT m.id FROM wecom_members m JOIN wecom_bindings b ON b.corp_id = m.corp_id AND b.wecom_user_id = m.wecom_user_id COLLATE NOCASE
+    WHERE b.user_id = ?)`).run(userId);
+}
+
 export function sessionMiddleware(db: DatabaseSync) {
   return (req: Request, _res: Response, next: NextFunction) => {
     const token: unknown = req.cookies?.[SESSION_COOKIE];

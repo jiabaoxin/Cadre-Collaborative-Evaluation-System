@@ -102,6 +102,23 @@ describe('企业微信完整通讯录与干部关联', () => {
     db.prepare("UPDATE users SET name='其他人' WHERE id=2").run(); service.directoryData.members[0].department = [12]; service.directoryData.members[0].main_department = 12;
     await sync(); assert.equal(db.prepare('SELECT count(*) AS n FROM wecom_bindings').get()!.n, 0);
   });
+  test('企业微信同步人员可在人员管理直接切换管理员与评价人身份', async () => {
+    await sync(); await loginMember('cadre.one');
+    await admin.put('/api/admin/users/1').send({ role: 'admin' }).expect(200);
+    assert.equal(db.prepare('SELECT role FROM users WHERE id=1').get()!.role, 'admin');
+    assert.equal(db.prepare('SELECT count(*) AS n FROM sessions WHERE user_id=1').get()!.n, 0);
+    await sync(); assert.equal(db.prepare('SELECT role FROM users WHERE id=1').get()!.role, 'admin');
+    const promoted = await loginMember('cadre.one');
+    assert.equal((await promoted.get('/api/me').expect(200)).body.user.role, 'admin');
+    await promoted.get('/api/admin/users').expect(200);
+    await promoted.get('/api/evaluation-tasks?periodId=1').expect(403);
+    await admin.put('/api/admin/users/1').send({ role: 'evaluator' }).expect(200);
+    await promoted.get('/api/me').expect(401);
+    const restored = await loginMember('cadre.one');
+    assert.equal((await restored.get('/api/me').expect(200)).body.user.role, 'evaluator');
+    await restored.get('/api/evaluation-tasks?periodId=1').expect(200);
+    await admin.put('/api/admin/users/1').send({ name: '本地覆盖' }).expect(400);
+  });
   test('不完整或失败同步保留上次完整结果，下次可继续同步', async () => {
     await sync(); const before = JSON.stringify(db.prepare('SELECT * FROM wecom_directory ORDER BY id').all()); const status = directoryStatus(db, config.corpId);
     assert.throws(() => applyWecomDirectory(db, config.corpId, { departments: [], members: [] }));
