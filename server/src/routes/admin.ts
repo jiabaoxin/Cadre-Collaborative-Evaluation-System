@@ -263,14 +263,16 @@ export function createAdminRouter(db: DatabaseSync) {
       conditions.push('u.is_active = ?'); values.push(req.query.status === 'active' ? 1 : 0);
     }
     const rows = db.prepare(`SELECT u.*, d.name AS department_name, d.full_path AS department_path, d.company,
-        d.sort_order AS department_sort, d.is_active AS department_active, wb.wecom_user_id FROM users u LEFT JOIN departments d ON d.id = u.department_id
+        d.sort_order AS department_sort, d.is_active AS department_active, wb.wecom_user_id,
+        EXISTS(SELECT 1 FROM personnel_group_members pm WHERE pm.user_id = u.id) AS in_group
+      FROM users u LEFT JOIN departments d ON d.id = u.department_id
         LEFT JOIN wecom_bindings wb ON wb.user_id = u.id
       WHERE ${conditions.join(' AND ')} ORDER BY u.is_active DESC, u.role DESC, d.sort_order, u.id`).all(...values) as unknown as Array<Record<string, unknown>>;
     const search = String(req.query.search ?? '').trim().toLowerCase();
     const directory = directoryOnlyUsers(db).filter((user) => (!search || `${user.name} ${user.phone} ${user.position} ${user.departmentPath} ${user.wecomUserId}`.toLowerCase().includes(search))
       && (!req.query.company || user.company === req.query.company) && (!req.query.departmentId || user.departmentId === Number(req.query.departmentId))
       && (!['active', 'inactive'].includes(String(req.query.status)) || user.isActive === (req.query.status === 'active')));
-    const all = [...rows.map((row) => ({ ...adminUser(db, row), createdAt: String(row.created_at), updatedAt: String(row.updated_at) })), ...directory];
+    const all = [...rows.map((row) => ({ ...adminUser(db, row), createdAt: String(row.created_at), updatedAt: String(row.updated_at), inGroup: Boolean(row.in_group) })), ...directory];
     const page = Math.max(1, Number(req.query.page) || 1);
     const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize) || 100));
     const items = req.query.page || req.query.pageSize ? all.slice((page - 1) * pageSize, page * pageSize) : all;

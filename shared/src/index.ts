@@ -180,6 +180,7 @@ export interface DepartmentResultItem {
   shortTitle: string;
   average: number;
   maxScore: number;
+  comments?: string[];
 }
 
 export interface MyDepartmentResult {

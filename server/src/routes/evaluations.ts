@@ -215,6 +215,18 @@ function aggregateResult(db: DatabaseSync, period: Period, scope: 'department' |
       WHERE e.period_id = ? AND ${column} = ? AND e.status = 'submitted' GROUP BY s.item_code`)
     .all(period.id, value) as unknown as Array<{ item_code: string; average: number }>;
   const averageMap = new Map(averages.map((item) => [item.item_code, item.average]));
+  const commentMap = new Map<string, string[]>();
+  if (scope === 'person') {
+    const comments = db.prepare(`SELECT s.item_code, s.comment FROM evaluations e JOIN evaluation_scores s ON s.evaluation_id = e.id
+        WHERE e.period_id = ? AND e.target_user_id = ? AND e.status = 'submitted' AND TRIM(s.comment) != '' ORDER BY e.id, s.id`)
+      .all(period.id, value) as unknown as Array<{ item_code: string; comment: string }>;
+    for (const row of comments) {
+      const text = row.comment.trim();
+      const list = commentMap.get(row.item_code) ?? [];
+      if (text && !list.includes(text)) list.push(text);
+      commentMap.set(row.item_code, list);
+    }
+  }
   const snapshotItems = periodItems(db, period.id);
   const group = evaluationGroupByPath(db, groupPath, period.id);
   const result: MyDepartmentResult & { count: number; department: ReturnType<typeof groupAsDepartment> } = {
@@ -222,7 +234,8 @@ function aggregateResult(db: DatabaseSync, period: Period, scope: 'department' |
     evaluationCount: Number(totals.count), count: Number(totals.count),
     averageTotal: rounded(Number(totals.average_total ?? 0)), maxTotal: period.scores.excellent * snapshotItems.length,
     items: snapshotItems.map((item) => ({ itemCode: item.code, title: item.title, shortTitle: item.shortTitle,
-      average: rounded(Number(averageMap.get(item.code) ?? 0)), maxScore: period.scores.excellent })),
+      average: rounded(Number(averageMap.get(item.code) ?? 0)), maxScore: period.scores.excellent,
+      ...(scope === 'person' ? { comments: commentMap.get(item.code) ?? [] } : {}) })),
   };
   return result;
 }

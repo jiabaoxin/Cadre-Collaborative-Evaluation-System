@@ -317,8 +317,11 @@ svg { flex-shrink: 0; }
 .radar-compact .radar-canvas { height: 255px; }
 .radar-incomplete { min-height: 120px; display: grid; place-items: center; padding: 24px; color: #7d8b9c; background: #f7f9fb; border: 1px dashed #dce3eb; border-radius: 11px; text-align: center; font-size: 12px; line-height: 1.8; margin: 14px 0; }
 .radar-values { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 2px; }
-.radar-values li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 9px 10px; border-radius: 7px; font-size: 12px; background: #f7f9fc; }
-.radar-values strong { font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.radar-values li { display: grid; grid-template-columns: 78px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 9px 12px; border-radius: 8px; font-size: 12px; background: #f7f9fc; }
+.radar-values li > span { white-space: nowrap; }
+.radar-values strong { font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
+.radar-value-comments { min-width: 0; display: grid; gap: 4px; padding-left: 10px; border-left: 2px solid #dbe6f2; color: #5f6f82; font-size: 12px; line-height: 1.65; }
+.radar-value-comments p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .chart-tooltip { display: grid; gap: 4px; padding: 9px 12px; background: #fff; border: 1px solid #dce4ed; border-radius: 8px; box-shadow: 0 5px 18px rgba(23,45,74,.12); }
 .chart-tooltip strong { color: #15253d; font-size: 15px; }
 .chart-tooltip span { color: #68778c; font-size: 11px; }

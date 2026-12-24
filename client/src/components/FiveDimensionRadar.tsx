@@ -7,6 +7,7 @@ export interface RadarValue {
   shortTitle: string;
   value: number | null;
   maxScore: number;
+  comments?: string[];
 }
 
 function ChartTooltip({ active, payload }: { active?: boolean; payload?: Array<{ payload: RadarValue & { name: string } }> }) {
@@ -43,7 +44,11 @@ export default function FiveDimensionRadar({ items, title, compact = false }: { 
       <div className="sr-only" tabIndex={0} aria-label={`键盘可读图表摘要：${summary}`}>图表数据已在下方列表完整列出。</div>
     </>}
     <ul className="radar-values" aria-label={`${items.length}个评价维度数值列表`}>
-      {items.map((item) => <li key={item.itemCode} data-testid={`radar-value-${item.itemCode}`}><span title={item.title}>{item.shortTitle}</span><strong>{item.value === null ? '未评价' : `${formatScore(item.value)} / ${formatScore(item.maxScore)}`}</strong></li>)}
+      {items.map((item) => <li key={item.itemCode} data-testid={`radar-value-${item.itemCode}`}>
+        <span title={item.title}>{item.shortTitle}</span>
+        {item.comments && item.comments.length > 0 && <div className="radar-value-comments" data-testid={`radar-comment-${item.itemCode}`}>{item.comments.map((comment, index) => <p key={index}>{comment}</p>)}</div>}
+        <strong>{item.value === null ? '未评价' : formatScore(item.value)}</strong>
+      </li>)}
     </ul>
   </section>;
 }

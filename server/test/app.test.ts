@@ -245,6 +245,8 @@ describe('干部协同评价后端（人员互评）', () => {
     assert.equal(ownGroup.body.scope, 'department'); assert.equal(ownPerson.body.scope, 'person');
     assert.equal(ownGroup.body.averageTotal, 12.5); assert.equal(ownPerson.body.averageTotal, 12.5);
     assert.equal(ownPerson.body.person.id, 1); assert.equal(ownGroup.body.evaluationCount, 2);
+    assert.deepEqual(ownPerson.body.items[0].comments, [`${codes[0]}具体说明`]);
+    assert.equal('comments' in ownGroup.body.items[0], false);
     assert.ok(ownGroup.body.items.every((item: { average: number }) => item.average === 2.5));
     const generalPerson = await agent22.get('/api/my/person-result?periodId=1').expect(200);
     const generalGroup = await agent22.get('/api/my/department-result?periodId=1').expect(200);
@@ -319,6 +321,7 @@ describe('干部协同评价后端（人员互评）', () => {
     await targetAgent.post('/api/auth/login/password').send({ phone: roster[1][2], password: INITIAL_PASSWORD }).expect(200);
     const personResult = await targetAgent.get(`/api/my/person-result?periodId=${periodId}`).expect(200);
     assert.equal(personResult.body.averageTotal, 18); assert.equal(personResult.body.maxTotal, 18); assert.equal(personResult.body.items.length, 6);
+    assert.deepEqual(personResult.body.items[0].comments, [`${customItems[0].code}优秀事项说明`]);
     await admin.put(`/api/admin/evaluation-items/${extra.body.item.id}`).send({ ...extra.body.item, isActive: false }).expect(200);
     const finalLibrary = await admin.get('/api/admin/evaluation-items').expect(200);
     assert.equal(finalLibrary.body.items.length, 7);
@@ -579,8 +582,9 @@ describe('干部协同评价后端（人员互评）', () => {
     }).expect(201);
     await admin.put(`/api/admin/users/${createdUser.body.user.id}`).send({ isActive: false }).expect(200);
     const list = await admin.get('/api/admin/users').expect(200);
-    const items = list.body.items as Array<{ id: number; isActive: boolean }>;
+    const items = list.body.items as Array<{ id: number; isActive: boolean; inGroup?: boolean }>;
     assert.equal(items[items.length - 1].id, createdUser.body.user.id);
+    assert.equal(items.find((item) => item.id === createdUser.body.user.id)?.inGroup, false);
     const firstInactive = items.findIndex((item) => !item.isActive);
     assert.ok(firstInactive >= 0 && items.slice(firstInactive).every((item) => !item.isActive));
     await admin.delete(`/api/admin/users/${createdUser.body.user.id}`).expect(200);
