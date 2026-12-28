@@ -356,7 +356,7 @@ export default function EvaluatorHome() {
                       </th>
                       <th className="worksheet-comment-head">具体事项说明</th>
                     </Fragment>)}
-                    <th className="worksheet-total-head">总分<small>满分 {maxTotal}</small></th>
+                    <th className="worksheet-total-head">总分</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -405,7 +405,7 @@ export default function EvaluatorHome() {
                                   className={commentInvalid ? 'is-invalid' : ''}
                                   aria-label={`${row.person.name} · ${item.shortTitle} 具体事项说明`}
                                   data-testid={`score-comment-${row.targetUserId}-${item.code}`}
-                                  placeholder={commentRequired ? '必填：具体依据（不少于10字）' : '选填：具体协作事实'}
+                                  placeholder={commentRequired ? '必填：具体依据（不少于10字）' : '选填'}
                                   onChange={(event) => updateComment(row.targetUserId, item.code, event.target.value)}
                                 />
                                 {commentRequired && <small className={`worksheet-comment-hint${commentInvalid ? ' is-invalid' : ''}`}>{commentInvalid ? `${length}/10 字，还需 ${10 - length} 字` : `${length}/10 字 · 已满足`}</small>}
@@ -419,7 +419,7 @@ export default function EvaluatorHome() {
                         {isExpanded && <tr className="worksheet-overall-row">
                           <td colSpan={columnCount}>
                             <div className="worksheet-overall-panel">
-                              <span className="worksheet-overall-title">综合评价（选填） · {row.person.name}</span>
+                              <span className="worksheet-overall-title">综合评价（选填）</span>
                               <div className="worksheet-overall-grid">
                                 <label><span>值得肯定的协同表现</span><textarea className="input" rows={2} disabled={!rowEditable} value={row.positive} placeholder="哪些协同表现给您留下了深刻印象？" data-testid={`overall-positive-${row.targetUserId}`} onChange={(event) => updateOverall(row.targetUserId, 'positive', event.target.value)} /></label>
                                 <label><span>需要改进的问题</span><textarea className="input" rows={2} disabled={!rowEditable} value={row.improvement} placeholder="哪些具体问题影响了协作效率或结果？" data-testid={`overall-improvement-${row.targetUserId}`} onChange={(event) => updateOverall(row.targetUserId, 'improvement', event.target.value)} /></label>
@@ -464,3 +464,4 @@ export default function EvaluatorHome() {
     </Modal>
   </>;
 }
+

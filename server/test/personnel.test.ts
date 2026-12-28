@@ -106,7 +106,45 @@ describe('人员组、本期参与名单和开启通知', () => {
     assert.equal(service.opened.length, 0);
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM wecom_notifications').get()!.n, 0);
   });
-  test('本期任务、个人进度、组进度和导出都只覆盖被选中的成员', async () => {
+  test('同部门互评开关默认关闭，开启后同组可互评且仍不能自评', async () => {
+    const defaultCreated = await cycle({ participantIds: [7, 8] }).expect(201);
+    const defaultId = defaultCreated.body.period.id;
+    assert.equal(defaultCreated.body.period.allowSameDepartment, false);
+    await admin.post(`/api/admin/periods/${defaultId}/open`).expect(409);
+    for (const invalid of ['true', 1, null]) {
+      await admin.put(`/api/admin/periods/${defaultId}`).send({ allowSameDepartment: invalid }).expect(400);
+    }
+    const toggled = await admin.put(`/api/admin/periods/${defaultId}`).send({ allowSameDepartment: true }).expect(200);
+    assert.equal(toggled.body.period.allowSameDepartment, true);
+
+    const created = await cycle({ participantIds: [7, 8], allowSameDepartment: true }).expect(201);
+    const id = created.body.period.id;
+    assert.equal(created.body.period.allowSameDepartment, true);
+    await admin.post(`/api/admin/periods/${id}/open`).expect(200);
+    await admin.put(`/api/admin/periods/${id}`).send({ allowSameDepartment: false }).expect(409);
+
+    assert.deepEqual(tasksForUser(db, id, 7).map((task) => task.targetUserId), [8]);
+    assert.deepEqual(tasksForUser(db, id, 8).map((task) => task.targetUserId), [7]);
+    const dashboard = await admin.get(`/api/admin/dashboard?periodId=${id}`).expect(200);
+    assert.equal(dashboard.body.stats.expected, 2);
+    const people = await admin.get(`/api/admin/progress?periodId=${id}&view=people`).expect(200);
+    assert.equal(people.body.items.reduce((sum: number, item: { total: number }) => sum + item.total, 0), 2);
+    const groups = await admin.get(`/api/admin/progress?periodId=${id}&view=departments`).expect(200);
+    assert.equal(groups.body.items.reduce((sum: number, item: { total: number }) => sum + item.total, 0), 2);
+    assert.equal(groups.body.items[0].notStarted, 2);
+
+    const seven = await person(7);
+    const eight = await person(8);
+    await seven.put('/api/evaluations/draft').send(payload(id, 7)).expect(403);
+    const first = await seven.put('/api/evaluations/draft').send(payload(id, 8)).expect(200);
+    await seven.post(`/api/evaluations/${first.body.evaluation.id}/submit`).expect(200);
+    const second = await eight.put('/api/evaluations/draft').send(payload(id, 7)).expect(200);
+    await eight.post(`/api/evaluations/${second.body.evaluation.id}/submit`).expect(200);
+
+    const completed = await admin.get(`/api/admin/dashboard?periodId=${id}`).expect(200);
+    assert.equal(completed.body.stats.submitted, 2);
+    assert.equal(completed.body.stats.completionRate, 100);
+  });  test('本期任务、个人进度、组进度和导出都只覆盖被选中的成员', async () => {
     const created = await cycle({ participantIds: [1, 2, 7, 8] }).expect(201); const id = created.body.period.id;
     await admin.post(`/api/admin/periods/${id}/open`).expect(200);
     const dashboard = await admin.get(`/api/admin/dashboard?periodId=${id}`).expect(200);

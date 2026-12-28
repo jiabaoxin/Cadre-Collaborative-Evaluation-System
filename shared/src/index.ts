@@ -63,6 +63,7 @@ export interface Period {
   startAt: string;
   endAt: string;
   status: PeriodStatus;
+  allowSameDepartment: boolean;
   resultPublishedAt: string | null;
   scores: Record<LevelKey, number>;
   createdAt?: string;

@@ -70,6 +70,12 @@ test('互评、五维图、管理进度、导出与结果发布完整流程', as
 
   // 管理员检查单页进度和15/20人分页，并直接验证导出文件。
   await login(page, '13800000000', 'Admin@123456');
+  // 管理员访问评价人首页（如关掉浏览器后重新打开根地址）应回到管理后台，而不是渲染评价人页面。
+  await page.goto('/');
+  await expect(page).toHaveURL(/\/admin$/);
+  await expect(page.getByRole('heading', { name: '评价工作台' })).toBeVisible();
+  await page.goto('/my-results');
+  await expect(page).toHaveURL(/\/admin$/);
   await page.goto('/admin/progress');
   await expect(page.getByTestId('progress-page')).toBeVisible();
   await page.getByRole('tab', { name: '按互评组查看' }).click();
@@ -126,7 +132,8 @@ test('互评、五维图、管理进度、导出与结果发布完整流程', as
 
 test('评价项库与新建周期六项表单配置', async ({ page }) => {
   await login(page, '13800000000', 'Admin@123456');
-  await page.goto('/admin/periods');
+  await page.goto('/admin/evaluation-config');
+  await expect(page.getByTestId('add-item')).toBeVisible();
   await page.getByTestId('add-item').click();
   await page.getByTestId('item-title-input').fill('执行结果质量是否稳定');
   await page.locator('#library-item-form input').nth(1).fill('执行质量');
@@ -134,6 +141,10 @@ test('评价项库与新建周期六项表单配置', async ({ page }) => {
   await page.getByTestId('save-item').click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
 
+  await page.goto('/admin/periods');
+  await expect(page.getByRole('heading', { name: '周期管理', level: 1 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '评价项库' })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: '评分配置' })).toHaveCount(0);
   await page.getByTestId('new-period-button').click();
   await expect(page.getByTestId('period-items-editor')).toBeVisible();
   await expect(page.locator('textarea[id^="comment-"]')).toHaveCount(0);
@@ -142,8 +153,10 @@ test('评价项库与新建周期六项表单配置', async ({ page }) => {
   await page.getByLabel('周期名称', { exact: true }).fill('2030年第4季度');
   await page.getByLabel('年度', { exact: true }).fill('2030');
   await page.getByLabel('季度', { exact: true }).selectOption('4');
-  await page.getByLabel('开始时间', { exact: true }).fill('2030-10-01T00:00');
-  await page.getByLabel('结束时间', { exact: true }).fill('2030-12-31T23:59');
+  await page.getByLabel('开始时间', { exact: true }).fill('2030年10月1日 00:00:00');
+  await page.getByLabel('结束时间', { exact: true }).fill('2030年12月31日 23:59:00');
+  await expect(page.getByLabel('开始时间', { exact: true })).toHaveValue('2030年10月1日 00:00:00');
+  await expect(page.getByLabel('结束时间', { exact: true })).toHaveValue('2030年12月31日 23:59:00');
   await Promise.all([
     page.waitForResponse((response) => response.url().endsWith('/api/admin/periods') && response.request().method() === 'POST'),
     page.getByTestId('create-period-submit').click(),
@@ -155,7 +168,7 @@ test('评价项库与新建周期六项表单配置', async ({ page }) => {
   await expect(page.getByTestId('period-items-editor')).toContainText('已选 6 / 10 项');
   await page.screenshot({ path: 'test-results/admin-period-items.png', fullPage: true });
   await page.getByLabel('周期名称', { exact: true }).fill('2030年第4季度（干部协同）');
-  await page.getByLabel('开始时间', { exact: true }).fill('2030-10-02T00:00');
+  await page.getByLabel('开始时间', { exact: true }).fill('2030年10月2日 00:00:00');
   await page.getByRole('button', { name: '保存基本信息与表单' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByRole('row').filter({ hasText: '2030年第4季度（干部协同）' })).toHaveCount(1);

@@ -61,8 +61,14 @@ test('旧部门评价库无损迁移：映射首名active人员、合并组路�
     try {
       assert.equal(Number((db.prepare('SELECT COUNT(*) AS count FROM users').get() as { count: number }).count), 3);
       assert.equal(Number((db.prepare('SELECT COUNT(*) AS count FROM periods').get() as { count: number }).count), 1);
+      db.prepare(`INSERT INTO periods
+        (name, year, quarter, start_at, end_at, status, scores_json, items_json, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run('同季度第二周期', 2025, 4, '2025-10-01', '2025-12-31', 'closed',
+          '{"excellent":3,"good":2,"average":1,"poor":0}', '[]', '2025-10-01', '2025-12-31');
+      assert.equal(Number((db.prepare('SELECT COUNT(*) AS count FROM periods WHERE year = 2025 AND quarter = 4').get() as { count: number }).count), 2, '迁移后同一季度可创建多份周期');
       assert.equal(Number((db.prepare('SELECT COUNT(*) AS count FROM evaluations').get() as { count: number }).count), 1);
       assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'one_open_period'").get(), undefined, '旧单开放周期索引须删除且不影响业务数据');
+      assert.equal(Number((db.prepare('SELECT allow_same_department FROM periods WHERE id = 1').get() as { allow_same_department: number }).allow_same_department), 0, '旧周期默认关闭同部门互评');
       const evaluation = db.prepare('SELECT * FROM evaluations WHERE id = 9').get() as Record<string, unknown>;
       assert.equal(Number(evaluation.target_user_id), 2, '映射原目标部门首名active人员');
       assert.equal(Number(evaluation.target_department_id), 2);

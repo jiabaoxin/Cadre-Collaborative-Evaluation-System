@@ -32,10 +32,11 @@ export default function PeriodNotifications({ period, onClose }: { period: Perio
   const failures = data ? data.summary.failed + data.summary.unbound + data.summary.disabled : 0;
   return <Modal open={period !== null} onClose={onClose} wide title={`应用消息通知 · ${period?.name || ''}`} footer={<><Button variant="secondary" onClick={onClose}>关闭</Button><Button variant="secondary" disabled={loading} onClick={() => void load()}><RefreshCw size={15} />刷新</Button>{period?.status === 'open' && data?.notificationsEnabled && failures > 0 && <Button loading={retrying} data-testid="retry-period-notifications" onClick={() => void retry()}><BellRing size={15} />重试未送达通知</Button>}</>}>
     {loading ? <Loading /> : error ? <ErrorState message={error} retry={() => void load()} /> : !data?.items.length ? <Empty title="暂无通知记录" /> : <>
-      {!data.notificationsEnabled && <p className="form-note">企业微信通知开关已关闭，可在“周期与评分”中手动开启。</p>}
+      {!data.notificationsEnabled && <p className="form-note">企业微信通知开关已关闭，可在“周期管理”中手动开启。</p>}
       <p className="notice-summary">已发送 <strong>{data.summary.sent}</strong> 人 · 待发送 {data.summary.pending} 人 · 未送达 {failures} 人{data.summary.cancelled > 0 && ` · 已取消 ${data.summary.cancelled} 人`}</p>
       <div className="table-scroll"><table className="data-table"><thead><tr><th>人员</th><th>发送状态</th><th>说明</th></tr></thead><tbody>{data.items.map((item) => <tr key={item.id}><td><strong>{item.name}</strong></td><td><span className={`notice-status ${item.status === 'sent' ? 'sent' : item.status === 'pending' || item.status === 'sending' ? 'pending' : 'other'}`}>{labels[item.status] || item.status}</span></td><td>{item.error || (item.sentAt ? new Date(item.sentAt).toLocaleString('zh-CN') : '等待发送')}<small className="table-subline">已尝试 {item.attempts} 次</small></td></tr>)}</tbody></table></div>
       <p className="form-note">通知只发送给本期名单中的成员。未匹配到账号时，可检查手机号或在人员管理中设置企业微信成员账号，再重试。</p>
     </>}
   </Modal>;
 }
+

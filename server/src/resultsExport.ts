@@ -208,7 +208,9 @@ export function buildResultsWorkbook(db: DatabaseSync, period: Period): { workbo
 
   const personStats = new Map<number, PersonStats>();
   for (const person of persons) {
-    const expected = activeEvaluators.filter((evaluator) => evaluator.groupPath !== person.groupPath).length;
+    const expected = period.allowSameDepartment
+      ? activeEvaluators.filter((evaluator) => evaluator.id !== person.id).length
+      : activeEvaluators.filter((evaluator) => evaluator.groupPath !== person.groupPath).length;
     const received = evaluationsByTarget.get(person.id) ?? [];
     const itemSums = items.map((item) => received.reduce((sum, evaluation) => sum + (evaluation.scores.get(item.code)?.score ?? 0), 0));
     const total = rounded(received.reduce((sum, evaluation) => sum + evaluation.total, 0));
@@ -296,7 +298,9 @@ export function buildResultsWorkbook(db: DatabaseSync, period: Period): { workbo
   addHeaderRow(evaluatorSheet, evaluatorHeaders, [28.57, ...evaluatorHeaders.slice(1).map(() => 17.29)], 17.5);
   for (const evaluator of activeEvaluators) {
     const authored = evaluationsByEvaluator.get(evaluator.id) ?? [];
-    const expected = activeEvaluators.filter((target) => target.groupPath !== evaluator.groupPath).length;
+    const expected = period.allowSameDepartment
+      ? activeEvaluators.filter((target) => target.id !== evaluator.id).length
+      : activeEvaluators.filter((target) => target.groupPath !== evaluator.groupPath).length;
     const total = rounded(authored.reduce((sum, evaluation) => sum + evaluation.total, 0));
     const row = evaluatorSheet.addRow([blank(evaluator.departmentPath), evaluator.name, expected, authored.length, total,
       authored.length ? rounded(total / authored.length) : null]);
@@ -304,14 +308,14 @@ export function buildResultsWorkbook(db: DatabaseSync, period: Period): { workbo
   }
   styleDataCells(evaluatorSheet, evaluatorHeaders.length, 11, false);
 
-  // 5. 评价人矩阵：行=评价人，列=被评价人，同组或本人留空，未提交填“未提交”
+  // 5. 评价人矩阵：行=评价人，列=被评价人，本人始终留空；同组仅在关闭“允许相同部门互评”时留空，未提交填“未提交”
   const matrixSheet = workbook.addWorksheet('评价人矩阵');
   const matrixHeaders = ['评价人', ...persons.map((person) => person.name)];
   addHeaderRow(matrixSheet, matrixHeaders, [10, ...persons.map(() => 10)], 17.5);
   for (const evaluator of activeEvaluators) {
     const cells: Array<string | number | null> = [evaluator.name];
     for (const person of persons) {
-      if (person.id === evaluator.id || person.groupPath === evaluator.groupPath) {
+      if (person.id === evaluator.id || (!period.allowSameDepartment && person.groupPath === evaluator.groupPath)) {
         cells.push(null);
         continue;
       }

@@ -26,6 +26,7 @@ export function toPeriod(row: Record<string, unknown>): Period {
   return {
     id: Number(row.id), name: String(row.name), year: Number(row.year), quarter: Number(row.quarter) as Period['quarter'],
     startAt: String(row.start_at), endAt: String(row.end_at), status: String(row.status) as PeriodStatus,
+    allowSameDepartment: Boolean(row.allow_same_department),
     resultPublishedAt: row.result_published_at == null ? null : String(row.result_published_at),
     scores: JSON.parse(String(row.scores_json)), createdAt: String(row.created_at),
     participantCount: Number(row.participant_count ?? 0), personnelGroups: JSON.parse(String(row.personnel_groups_json ?? '[]')),
@@ -117,6 +118,7 @@ export function groupAsDepartment(group: EvaluationGroup): Department {
 }
 
 export function tasksForUser(db: DatabaseSync, periodId: number, userId: number): EvaluationTask[] {
+  const period = periodById(db, periodId);
   const roster = periodParticipants(db, periodId);
   const evaluator = roster.find((person) => person.id === userId);
   if (!evaluator) fail(403, '您不在本期参与名单中');
@@ -131,8 +133,8 @@ export function tasksForUser(db: DatabaseSync, periodId: number, userId: number)
       (SELECT CASE WHEN e.status = 'submitted' THEN SUM(s.score) ELSE NULL END FROM evaluation_scores s WHERE s.evaluation_id = e.id) AS total_score
     FROM period_participants p
     LEFT JOIN evaluations e ON e.target_user_id = p.user_id AND e.period_id = ? AND e.evaluator_id = ?
-    WHERE p.period_id = ? AND p.user_id != ? AND p.group_path != ?
-    ORDER BY p.sort_order, p.department_id, p.user_id`).all(periodId, userId, periodId, userId, evaluatorGroup) as unknown as Array<Record<string, unknown>>;
+    WHERE p.period_id = ? AND p.user_id != ? AND (? = 1 OR p.group_path != ?)
+    ORDER BY p.sort_order, p.department_id, p.user_id`).all(periodId, userId, periodId, userId, period.allowSameDepartment ? 1 : 0, evaluatorGroup) as unknown as Array<Record<string, unknown>>;
   return rows.map((row) => {
     const targetUserId = Number(row.target_user_id);
     const person = people.get(targetUserId)!;

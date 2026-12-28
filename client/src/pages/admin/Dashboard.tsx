@@ -18,7 +18,7 @@ export default function Dashboard() {
     request<{ period: Period; stats: Stats }>(`/api/admin/dashboard${queryString({ periodId })}`).then((result) => { if (active) { setData(result); setError(''); } }).catch((err) => { if (active) setError(errorMessage(err)); }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [periodId, reload]);
-  if (!periodId) return <Empty title="暂无评价周期" description="请先在“周期与评分”中创建并开启周期。" />;
+  if (!periodId) return <Empty title="暂无评价周期" description="请先在“周期管理”中创建并开启周期。" />;
   if (loading) return <Loading label="正在汇总工作台数据…" />;
   if (error) return <ErrorState message={error} retry={() => setReload((value) => value + 1)} />;
   if (!data) return <Empty />;
@@ -35,3 +35,4 @@ export default function Dashboard() {
     <section className="dashboard-tip"><ListChecks size={21} /><div><strong>进度跟进建议</strong><p>{period?.status === 'open' ? '可在评价进度中按人员或部门查看详情，对误提交的评价可填写原因后退回。' : '该周期当前未开放，可查看历史进度与结果。'}</p></div></section>
   </div>;
 }
+

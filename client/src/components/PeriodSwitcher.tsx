@@ -1,21 +1,35 @@
-import { useCallback, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { CalendarDays } from 'lucide-react';
 import type { Period } from '@cadre/shared';
 import { errorMessage, request } from '../api';
 
-export function useAvailablePeriods() {
+export interface AvailablePeriodsState {
+  periods: Period[];
+  loading: boolean;
+  error: string;
+  reload: () => void;
+}
+
+export const AvailablePeriodsContext = createContext<AvailablePeriodsState | null>(null);
+
+export function useAvailablePeriods(): AvailablePeriodsState {
+  const shared = useContext(AvailablePeriodsContext);
   const [periods, setPeriods] = useState<Period[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
+
   useEffect(() => {
+    if (shared) return;
     let active = true;
     setLoading(true); setError('');
     request<{ items: Period[] }>('/api/periods').then((result) => { if (active) setPeriods(result.items || []); })
       .catch((err) => { if (active) setError(errorMessage(err)); }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [reloadKey]);
+  }, [reloadKey, shared]);
+
   const reload = useCallback(() => setReloadKey((value) => value + 1), []);
+  if (shared) return shared;
   return { periods, loading, error, reload };
 }
 

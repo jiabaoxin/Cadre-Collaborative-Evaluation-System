@@ -132,7 +132,7 @@ function saveDraft(db: DatabaseSync, evaluatorId: number, input: EvaluationPaylo
   if (input.targetUserId === evaluatorId) fail(403, '不能评价本人');
   const target = evaluationPersonById(db, input.targetUserId, false, input.periodId);
   const evaluatorGroup = groupPathForUser(db, evaluatorId, input.periodId);
-  if (target.groupPath === evaluatorGroup) fail(403, '同一互评组内人员不互评');
+  if (!period.allowSameDepartment && target.groupPath === evaluatorGroup) fail(403, '同一互评组内人员不互评');
   const items = periodItems(db, input.periodId);
   const itemMap = new Map(items.map((item) => [item.code, item]));
   const inputMap = new Map<string, ScoreInput>();
@@ -182,7 +182,8 @@ function submitRecord(db: DatabaseSync, evaluatorId: number, id: number): void {
     if (period.status !== 'open') fail(409, '当前周期已关闭或未开放');
     if (row.target_user_id == null) fail(409, '历史评价未关联被评价人，不能提交');
     const target = evaluationPersonById(db, Number(row.target_user_id), false, period.id);
-    if (target.id === evaluatorId || target.groupPath === groupPathForUser(db, evaluatorId, period.id)) fail(403, '本人及同一互评组内人员不能互评');
+    if (target.id === evaluatorId) fail(403, '不能评价本人');
+    if (!period.allowSameDepartment && target.groupPath === groupPathForUser(db, evaluatorId, period.id)) fail(403, '同一互评组内人员不互评');
     const scores = db.prepare('SELECT item_code, level, comment FROM evaluation_scores WHERE evaluation_id = ?').all(id) as unknown as Array<{ item_code: string; level: string | null; comment: string }>;
     const items = periodItems(db, period.id); const scoreMap = new Map(scores.map((score) => [score.item_code, score]));
     const missing = items.filter((item) => {

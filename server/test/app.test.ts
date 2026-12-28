@@ -336,7 +336,8 @@ describe('干部协同评价后端（人员互评）', () => {
       year: 2028, quarter: 1, name: '较早截止周期', startAt: '2028-01-01T00:00:00.000Z', endAt: '2028-03-31T23:59:59.000Z',
     }).expect(201);
     const laterId = laterDraft.body.period.id; const earlierId = earlierDraft.body.period.id;
-    await admin.put(`/api/admin/periods/${laterId}`).send({ year: 2028, quarter: 1 }).expect(409);
+    const sameSlot = await admin.put(`/api/admin/periods/${laterId}`).send({ year: 2028, quarter: 1 }).expect(200);
+    assert.equal(sameSlot.body.period.year, 2028); assert.equal(sameSlot.body.period.quarter, 1);
     const editedItems = laterDraft.body.items.map((item: { title: string }, index: number) => index === 0 ? { ...item, title: '多周期A定制标题' } : item);
     const edited = await admin.put(`/api/admin/periods/${laterId}`).send({
       name: '已编辑的较晚开放周期', year: 2028, quarter: 2, startAt: '2028-04-01T00:00:00.000Z', endAt: '2028-06-30T23:59:59.000Z', items: editedItems,
@@ -371,6 +372,37 @@ describe('干部协同评价后端（人员互评）', () => {
     assert.equal(earlierAfter.body.summary.submitted, 1); assert.equal(laterAfter.body.summary.submitted, 1);
     await admin.put(`/api/admin/periods/${laterId}`).send({ name: '开放后禁止修改' }).expect(409);
     await admin.put(`/api/admin/periods/${laterId}/items`).send({ items: editedItems }).expect(409);
+  });
+
+  test('周期名称仅在年度和季度均相同时判重', async () => {
+    const createPeriod = (body: Record<string, unknown>) => admin.post('/api/admin/periods').send({
+      startAt: '2035-01-01T00:00:00.000Z', endAt: '2037-12-31T23:59:59.000Z', ...body,
+    });
+    const first = await createPeriod({ year: 2035, quarter: 2, name: '同季度并行周期' }).expect(201);
+    assert.equal(first.body.period.year, 2035); assert.equal(first.body.period.quarter, 2);
+    const second = await createPeriod({ year: 2035, quarter: 2, name: '同季度另一周期' }).expect(201);
+    assert.equal(second.body.period.year, 2035); assert.equal(second.body.period.quarter, 2);
+    const conflict = await createPeriod({ year: 2035, quarter: 2, name: ' 同季度并行周期 ' }).expect(409);
+    assert.equal(conflict.body.error, '周期名称与历史周期冲突');
+    await createPeriod({ year: 2036, quarter: 2, name: '同季度并行周期' }).expect(201);
+    await createPeriod({ year: 2035, quarter: 3, name: '同季度并行周期' }).expect(201);
+    const updateConflict = await admin.put(`/api/admin/periods/${second.body.period.id}`)
+      .send({ year: 2035, quarter: 2, name: '同季度并行周期' }).expect(409);
+    assert.equal(updateConflict.body.error, '周期名称与历史周期冲突');
+    const renamed = await admin.put(`/api/admin/periods/${second.body.period.id}`)
+      .send({ year: 2035, quarter: 2, name: '同季度改名周期' }).expect(200);
+    assert.equal(renamed.body.period.name, '同季度改名周期');
+    assert.equal(renamed.body.period.year, 2035); assert.equal(renamed.body.period.quarter, 2);
+    const openCandidate = await createPeriod({ year: 2037, quarter: 1, name: '开启时冲突周期' }).expect(201);
+    const openCandidateId = openCandidate.body.period.id;
+    db.prepare(`INSERT INTO periods (name, year, quarter, start_at, end_at, status, allow_same_department, scores_json, items_json, created_at, updated_at)
+      SELECT name, year, quarter, start_at, end_at, 'closed', allow_same_department, scores_json, items_json, created_at, updated_at
+      FROM periods WHERE id = ?`).run(openCandidateId);
+    const duplicateId = Number((db.prepare('SELECT MAX(id) AS id FROM periods').get() as { id: number }).id);
+    const openConflict = await admin.post(`/api/admin/periods/${openCandidateId}/open`).expect(409);
+    assert.equal(openConflict.body.error, '周期名称与历史周期冲突');
+    await admin.delete(`/api/admin/periods/${duplicateId}`).expect(200);
+    await admin.post(`/api/admin/periods/${openCandidateId}/open`).expect(200);
   });
 
   test('CSV逐行校验、Excel五工作表导出与审计记录', async () => {

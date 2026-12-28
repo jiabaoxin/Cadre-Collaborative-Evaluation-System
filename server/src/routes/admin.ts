@@ -33,6 +33,13 @@ function storedPhone(digits: string): string {
   return digits || `${LOCAL_PHONE_PREFIX}${randomUUID()}`;
 }
 
+/** 同部门互评开关：只接受布尔值，未传时使用默认值。 */
+function allowSameDepartmentValue(value: unknown, fallback = false): boolean {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'boolean') fail(400, '同部门互评开关必须为布尔值');
+  return value;
+}
+
 function selectedPeriod(db: DatabaseSync, req: Request): Period {
   if (req.query.periodId) return periodById(db, requiredId(String(req.query.periodId), '周期ID'));
   const row = db.prepare("SELECT * FROM periods ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'draft' THEN 1 ELSE 2 END, id DESC LIMIT 1")
@@ -44,6 +51,13 @@ function selectedPeriod(db: DatabaseSync, req: Request): Period {
 function allPeriods(db: DatabaseSync): Period[] {
   const rows = db.prepare('SELECT * FROM periods ORDER BY year DESC, quarter DESC, id DESC').all() as unknown as Array<Record<string, unknown>>;
   return rows.map(toPeriod);
+}
+
+function ensurePeriodNameAvailable(db: DatabaseSync, year: number, quarter: number, name: string, excludeId?: number): void {
+  const row = excludeId === undefined
+    ? db.prepare('SELECT id FROM periods WHERE year = ? AND quarter = ? AND name = ?').get(year, quarter, name)
+    : db.prepare('SELECT id FROM periods WHERE year = ? AND quarter = ? AND name = ? AND id != ?').get(year, quarter, name, excludeId);
+  if (row) fail(409, '周期名称与历史周期冲突');
 }
 
 function booleanValue(value: unknown, fallback = true): boolean {
@@ -541,20 +555,21 @@ export function createAdminRouter(db: DatabaseSync) {
     const body = bodyObject(req); const year = Number(body.year); const quarter = Number(body.quarter);
     if (!Number.isInteger(year) || year < 2000 || year > 2100) fail(400, '年度格式不正确');
     if (![1, 2, 3, 4].includes(quarter)) fail(400, '季度只能为1至4');
-    if (db.prepare('SELECT id FROM periods WHERE year = ? AND quarter = ?').get(year, quarter)) fail(409, '该年度季度已存在');
     const name = body.name == null || body.name === '' ? `${year}年第${quarter}季度` : text(body.name, '周期名称', { required: true });
     const startAt = text(body.startAt, '开始时间', { required: true }); const endAt = text(body.endAt, '结束时间', { required: true });
     if (!Number.isFinite(Date.parse(startAt)) || !Number.isFinite(Date.parse(endAt)) || Date.parse(endAt) <= Date.parse(startAt)) fail(400, '开始或结束时间不正确');
     const scores = body.scores ? validateScores(body.scores) : JSON.parse((db.prepare("SELECT value FROM settings WHERE key = 'scores'").get() as { value: string }).value) as Record<LevelKey, number>;
     const items = body.items === undefined ? validatePeriodItems(currentItems(db)) : validatePeriodItems(body.items);
+    const allowSameDepartment = allowSameDepartmentValue(body.allowSameDepartment);
     const timestamp = now();
     const id = transaction(db, () => {
+      ensurePeriodNameAvailable(db, year, quarter, name);
       const result = db.prepare(`INSERT INTO periods
-        (name, year, quarter, start_at, end_at, status, scores_json, items_json, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)`).run(name, year, quarter, startAt, endAt, JSON.stringify(scores), JSON.stringify(items), timestamp, timestamp);
+        (name, year, quarter, start_at, end_at, status, allow_same_department, scores_json, items_json, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?)`).run(name, year, quarter, startAt, endAt, allowSameDepartment ? 1 : 0, JSON.stringify(scores), JSON.stringify(items), timestamp, timestamp);
       const id = Number(result.lastInsertRowid); savePeriodRoster(db, id, body); return id;
     });
-    audit(db, req, '新增周期', 'period', id, { year, quarter, itemCount: items.length });
+    audit(db, req, '新增周期', 'period', id, { year, quarter, itemCount: items.length, allowSameDepartment });
     res.status(201).json({ period: periodById(db, id), items });
   });
   router.get('/periods/:id/items', (req, res) => {
@@ -578,14 +593,15 @@ export function createAdminRouter(db: DatabaseSync) {
       const quarter = body.quarter === undefined ? Number(row.quarter) : Number(body.quarter);
       if (!Number.isInteger(year) || year < 2000 || year > 2100) fail(400, '年度格式不正确');
       if (![1, 2, 3, 4].includes(quarter)) fail(400, '季度只能为1至4');
-      if (db.prepare('SELECT id FROM periods WHERE year = ? AND quarter = ? AND id != ?').get(year, quarter, id)) fail(409, '该年度季度已存在');
       const name = body.name === undefined ? String(row.name) : text(body.name, '周期名称', { required: true, max: 200 });
+      ensurePeriodNameAvailable(db, year, quarter, name, id);
       const startAt = body.startAt === undefined ? String(row.start_at) : text(body.startAt, '开始时间', { required: true });
       const endAt = body.endAt === undefined ? String(row.end_at) : text(body.endAt, '结束时间', { required: true });
       if (!Number.isFinite(Date.parse(startAt)) || !Number.isFinite(Date.parse(endAt)) || Date.parse(endAt) <= Date.parse(startAt)) fail(400, '开始或结束时间不正确');
       const items = body.items === undefined ? periodItems(db, id) : validatePeriodItems(body.items);
-      db.prepare(`UPDATE periods SET name = ?, year = ?, quarter = ?, start_at = ?, end_at = ?, items_json = ?, updated_at = ? WHERE id = ?`)
-        .run(name, year, quarter, startAt, endAt, JSON.stringify(items), now(), id);
+      const allowSameDepartment = allowSameDepartmentValue(body.allowSameDepartment, Boolean(row.allow_same_department));
+      db.prepare(`UPDATE periods SET name = ?, year = ?, quarter = ?, start_at = ?, end_at = ?, allow_same_department = ?, items_json = ?, updated_at = ? WHERE id = ?`)
+        .run(name, year, quarter, startAt, endAt, allowSameDepartment ? 1 : 0, JSON.stringify(items), now(), id);
       if (body.participantIds !== undefined || body.personnelGroupIds !== undefined) savePeriodRoster(db, id, body);
     });
     audit(db, req, '修改周期', 'period', id);
@@ -615,6 +631,7 @@ export function createAdminRouter(db: DatabaseSync) {
     const wecom = req.app.get('wecom') as WecomService | undefined;
     transaction(db, () => {
       const period = periodById(db, id); if (period.status !== 'draft') fail(409, '只有草稿周期可以开启');
+      ensurePeriodNameAvailable(db, period.year, period.quarter, period.name, id);
       const items = periodItems(db, id);
       if (items.length < 1 || items.length > 10) fail(409, '开放周期前须配置1至10个评价项');
       freezePeriodRoster(db, id);
@@ -637,7 +654,7 @@ export function createAdminRouter(db: DatabaseSync) {
   router.post('/periods/:id/notifications/retry', asyncRoute(async (req, res) => {
     const id = requiredId(String(req.params.id), '周期ID'); const period = periodById(db, id);
     if (period.status !== 'open') fail(409, '只能重发开放周期的评价提醒');
-    if (!wecomNotificationsEnabled(db)) fail(409, '企业微信通知已关闭，请先在周期与评分中开启通知开关');
+    if (!wecomNotificationsEnabled(db)) fail(409, '企业微信通知已关闭，请先在周期管理中开启通知开关');
     const wecom = req.app.get('wecom') as WecomService | undefined;
     if (!wecom) fail(503, '企业微信尚未启用');
     db.prepare(`DELETE FROM wecom_unmatched_mobiles WHERE corp_id=? AND phone IN
@@ -711,14 +728,14 @@ export function createAdminRouter(db: DatabaseSync) {
       const groups = listEvaluationGroups(db, period.id);
       const users = periodParticipants(db, period.id);
       rows = groups.map((group) => {
-        const eligible = users.filter((user) => user.groupPath !== group.key);
-        const evaluations = db.prepare('SELECT evaluator_id, status FROM evaluations WHERE period_id = ? AND target_group_path = ?')
-          .all(period.id, group.key) as unknown as Array<{ evaluator_id: number; status: string }>;
+        const eligible = users.filter((user) => period.allowSameDepartment || user.groupPath !== group.key);
+        const evaluations = db.prepare('SELECT evaluator_id, target_user_id, status FROM evaluations WHERE period_id = ? AND target_group_path = ?')
+          .all(period.id, group.key) as unknown as Array<{ evaluator_id: number; target_user_id: number; status: string }>;
         const eligibleIds = new Set(eligible.map((user) => user.id));
-        const relevant = evaluations.filter((evaluation) => eligibleIds.has(Number(evaluation.evaluator_id)));
+        const relevant = evaluations.filter((evaluation) => eligibleIds.has(Number(evaluation.evaluator_id)) && Number(evaluation.evaluator_id) !== Number(evaluation.target_user_id));
         const submitted = relevant.filter((evaluation) => evaluation.status === 'submitted').length;
         const draft = relevant.filter((evaluation) => evaluation.status === 'draft').length;
-        const expected = eligible.length * group.leaders.length;
+        const expected = group.leaders.reduce((sum, leader) => sum + eligible.filter((user) => user.id !== leader.id).length, 0);
         const notStarted = Math.max(0, expected - relevant.length);
         const department = groupAsDepartment(group);
         return { group, department, groupPath: group.key, groupName: group.name, id: group.key, name: group.name,
@@ -855,3 +872,4 @@ export function createAdminRouter(db: DatabaseSync) {
 
   return router;
 }
+

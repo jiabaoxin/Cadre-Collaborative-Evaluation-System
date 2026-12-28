@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
-import { BarChart3, Building2, CalendarDays, ClipboardList, LayoutDashboard, ListChecks, LogOut, Menu, Network, ScrollText, X } from 'lucide-react';
+import { BarChart3, Building2, CalendarDays, ClipboardList, LayoutDashboard, ListChecks, ListPlus, LogOut, Menu, Network, ScrollText, X } from 'lucide-react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import type { Period } from '@cadre/shared';
 import { request } from '../../api';
@@ -45,7 +45,8 @@ export default function AdminShell() {
   async function signOut() { try { await logout(); navigate('/login?manual=1', { replace: true }); } catch { toast('退出失败，请重试', 'error'); } }
   const links = [
     { to: '/admin', label: '工作台', icon: LayoutDashboard, end: true },
-    { to: '/admin/periods', label: '周期与评分', icon: CalendarDays },
+    { to: '/admin/periods', label: '周期管理', icon: CalendarDays },
+    { to: '/admin/evaluation-config', label: '评价项配置', icon: ListPlus },
     { to: '/admin/progress', label: '评价进度', icon: ListChecks },
     { to: '/admin/results', label: '评价结果', icon: BarChart3 },
     { to: '/admin/users', label: '人员管理', icon: ClipboardList },
@@ -61,3 +62,4 @@ export default function AdminShell() {
     <div className="admin-main"><header className="admin-topbar"><button className="icon-btn menu-trigger" onClick={() => setMenuOpen(true)} aria-label="打开导航"><Menu size={22} /></button><div><span>管理工作台</span><small>组织协同评价数据与管理</small></div></header><main className="admin-content"><Outlet /></main></div>
   </div></AdminContext.Provider>;
 }
+

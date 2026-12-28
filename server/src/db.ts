@@ -37,12 +37,12 @@ CREATE TABLE IF NOT EXISTS periods (
   start_at TEXT NOT NULL,
   end_at TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'open', 'closed')),
+  allow_same_department INTEGER NOT NULL DEFAULT 0,
   scores_json TEXT NOT NULL,
   items_json TEXT NOT NULL,
   result_published_at TEXT,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  UNIQUE(year, quarter)
+  updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS evaluation_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -228,6 +228,65 @@ CREATE INDEX IF NOT EXISTS evaluations_target ON evaluations(period_id, target_d
 CREATE INDEX IF NOT EXISTS scores_evaluation ON evaluation_scores(evaluation_id);
 `;
 
+const periodSchemaColumns: Array<[string, string]> = [
+  ['id', 'INTEGER PRIMARY KEY AUTOINCREMENT'],
+  ['name', 'TEXT NOT NULL'],
+  ['year', 'INTEGER NOT NULL'],
+  ['quarter', 'INTEGER NOT NULL CHECK (quarter BETWEEN 1 AND 4)'],
+  ['start_at', 'TEXT NOT NULL'],
+  ['end_at', 'TEXT NOT NULL'],
+  ['status', "TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'open', 'closed'))"],
+  ['allow_same_department', 'INTEGER NOT NULL DEFAULT 0'],
+  ['scores_json', 'TEXT NOT NULL'],
+  ['items_json', 'TEXT NOT NULL'],
+  ['result_published_at', 'TEXT'],
+  ['created_at', 'TEXT NOT NULL'],
+  ['updated_at', 'TEXT NOT NULL'],
+];
+
+// initializePersonnel() 会在启动时补充这些列，重建 periods 表时需一并保留。
+const periodPersonnelColumns: Array<[string, string]> = [
+  ['participants_configured', 'INTEGER NOT NULL DEFAULT 0'],
+  ['participant_count', 'INTEGER NOT NULL DEFAULT 0'],
+  ['personnel_groups_json', "TEXT NOT NULL DEFAULT '[]'"],
+];
+
+function hasYearQuarterUniqueIndex(db: DatabaseSync): boolean {
+  const indexes = db.prepare("PRAGMA index_list('periods')").all() as unknown as Array<{ name: string; unique: number }>;
+  return indexes.some((index) => {
+    if (!index.unique) return false;
+    const quotedName = String(index.name).replaceAll("'", "''");
+    const indexColumns = (db.prepare(`PRAGMA index_info('${quotedName}')`).all() as unknown as Array<{ name: string }>)
+      .map((row) => row.name);
+    return indexColumns.length === 2 && indexColumns.includes('year') && indexColumns.includes('quarter');
+  });
+}
+
+function migratePeriods(db: DatabaseSync): void {
+  if (!tableExists(db, 'periods') || !hasYearQuarterUniqueIndex(db)) return;
+  const existing = columns(db, 'periods');
+  const definitions = [...periodSchemaColumns, ...periodPersonnelColumns.filter(([name]) => existing.has(name))];
+  const copyColumns = definitions.map(([name]) => name).filter((name) => existing.has(name));
+  const columnList = copyColumns.join(', ');
+  db.exec('PRAGMA foreign_keys = OFF');
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec('DROP TABLE IF EXISTS periods_migration');
+    db.exec(`CREATE TABLE periods_migration (${definitions.map(([name, definition]) => `${name} ${definition}`).join(', ')})`);
+    db.exec(`INSERT INTO periods_migration (${columnList}) SELECT ${columnList} FROM periods`);
+    db.exec('DROP TABLE periods');
+    db.exec('ALTER TABLE periods_migration RENAME TO periods');
+    const violations = db.prepare('PRAGMA foreign_key_check').all();
+    if (violations.length) throw new Error('周期数据迁移后的外键校验失败');
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    db.exec('PRAGMA foreign_keys = ON');
+    throw error;
+  }
+  db.exec('PRAGMA foreign_keys = ON');
+}
+
 export function openDatabase(filename: string): DatabaseSync {
   const path = filename === ':memory:' ? filename : resolve(filename);
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
@@ -236,6 +295,7 @@ export function openDatabase(filename: string): DatabaseSync {
   if (path !== ':memory:') db.exec('PRAGMA journal_mode = WAL;');
   db.exec(baseSchema);
   db.exec('DROP INDEX IF EXISTS one_open_period');
+  migratePeriods(db);
   migrateDepartments(db);
   migrateEvaluations(db);
   db.exec(evaluationIndexes);

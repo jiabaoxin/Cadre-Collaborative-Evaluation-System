@@ -58,7 +58,7 @@ export function initializePersonnel(db: DatabaseSync): void {
   );
   CREATE INDEX IF NOT EXISTS period_participant_user ON period_participants(user_id,period_id);`);
   const columns = new Set((db.prepare('PRAGMA table_info(periods)').all() as Array<{ name: string }>).map((row) => row.name));
-  for (const [name, definition] of Object.entries({ participants_configured: 'INTEGER NOT NULL DEFAULT 0', participant_count: 'INTEGER NOT NULL DEFAULT 0', personnel_groups_json: "TEXT NOT NULL DEFAULT '[]'" })) {
+  for (const [name, definition] of Object.entries({ participants_configured: 'INTEGER NOT NULL DEFAULT 0', participant_count: 'INTEGER NOT NULL DEFAULT 0', personnel_groups_json: "TEXT NOT NULL DEFAULT '[]'", allow_same_department: 'INTEGER NOT NULL DEFAULT 0' })) {
     if (!columns.has(name)) db.exec(`ALTER TABLE periods ADD COLUMN ${name} ${definition}`);
   }
   db.exec('BEGIN IMMEDIATE');
@@ -123,9 +123,10 @@ export function participantPerson(db: DatabaseSync, periodId: number, userId: nu
 
 export function freezePeriodRoster(db: DatabaseSync, periodId: number): void {
   const ids = periodParticipants(db, periodId).map((person) => person.id);
-  const current = db.prepare('SELECT personnel_groups_json FROM periods WHERE id = ?').get(periodId) as { personnel_groups_json: string };
+  const current = db.prepare('SELECT personnel_groups_json, allow_same_department FROM periods WHERE id = ?').get(periodId) as { personnel_groups_json: string; allow_same_department: number };
   savePeriodRoster(db, periodId, { participantIds: ids });
   db.prepare('UPDATE periods SET personnel_groups_json = ? WHERE id = ?').run(current.personnel_groups_json, periodId);
   const roster = periodParticipants(db, periodId);
-  if (roster.length < 2 || new Set(roster.map((person) => person.groupPath)).size < 2) fail(409, '开启周期至少需要两名来自不同互评组的参与人员');
+  if (roster.length < 2) fail(409, '开启周期至少需要两名参与人员');
+  if (!Boolean(current.allow_same_department) && new Set(roster.map((person) => person.groupPath)).size < 2) fail(409, '开启周期至少需要两名来自不同互评组的参与人员');
 }
