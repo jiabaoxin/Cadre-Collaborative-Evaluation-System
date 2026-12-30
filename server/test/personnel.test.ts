@@ -188,13 +188,121 @@ describe('人员组、本期参与名单和开启通知', () => {
     assert.equal(tasks.length, 1); assert.equal(tasks[0].person.name, '开启前姓名'); assert.equal(tasks[0].person.departmentId, 3);
     const details = await admin.get(`/api/admin/periods/${id}/items`).expect(200);
     assert.equal(details.body.period.personnelGroups[0].name, '历史名单组'); assert.equal(details.body.participants.length, 2);
-    await admin.put(`/api/admin/periods/${id}`).send({ participantIds: [1, 3] }).expect(409);
+    await admin.put(`/api/admin/periods/${id}`).send({ name: '开启后修改基本信息', participantIds: [1, 2] }).expect(200);
     await admin.delete('/api/admin/personnel-groups/'+group.body.group.id).expect(200);
     assert.equal(periodParticipants(db, id).length, 2);
     const member = await person(1);
     const saved = await member.put('/api/evaluations/draft').send(payload(id, 2)).expect(200);
     assert.equal(saved.body.evaluation.person.name, '开启前姓名');
+    await admin.put(`/api/admin/periods/${id}`).send({ participantIds: [1, 3] }).expect(200);
+    assert.deepEqual(periodParticipants(db, id).map((person) => person.id), [1, 3]);
+    assert.equal(db.prepare('SELECT id FROM evaluations WHERE id=?').get(saved.body.evaluation.id), undefined);
   });
+  test('进行中、已关闭及结果已发布周期均可编辑，移除人员双向删除评价且保留其他周期与留任成员记录', async () => {
+    const one = await person(1); const three = await person(3); const four = await person(4);
+    const historicalCount = db.prepare('SELECT COUNT(*) AS n FROM evaluations WHERE period_id=1').get()!.n;
+    const group = await admin.post('/api/admin/personnel-groups').send({ name: '调整后人员组', memberIds: [1, 2, 4] }).expect(201);
+    for (const state of ['open', 'closed', 'published']) {
+      const created = await cycle({ participantIds: [1, 2, 3] }).expect(201); const id = created.body.period.id;
+      await admin.post(`/api/admin/periods/${id}/open`).expect(200);
+      const keep = await one.put('/api/evaluations/draft').send(payload(id, 2)).expect(200);
+      await one.post(`/api/evaluations/${keep.body.evaluation.id}/submit`).expect(200);
+      const removedTarget = await one.put('/api/evaluations/draft').send(payload(id, 3)).expect(200);
+      await one.post(`/api/evaluations/${removedTarget.body.evaluation.id}/submit`).expect(200);
+      const removedEvaluator = await three.put('/api/evaluations/draft').send(payload(id, 1)).expect(200);
+      await admin.post(`/api/admin/progress/users/3/remind?periodId=${id}`).expect(201);
+      if (state !== 'open') await admin.post(`/api/admin/periods/${id}/close`).expect(200);
+      if (state === 'published') await admin.post(`/api/admin/periods/${id}/publish-result`).send({ publish: true }).expect(200);
+      const before = (await admin.get(`/api/admin/periods/${id}/items`).expect(200)).body;
+      const beforeEvaluation = db.prepare('SELECT * FROM evaluations WHERE id=?').get(keep.body.evaluation.id);
+      const beforeScores = db.prepare('SELECT * FROM evaluation_scores WHERE evaluation_id=? ORDER BY id').all(keep.body.evaluation.id);
+      const update = { name: `二次修改-${state}`, year: 2045, quarter: 3, startAt: '2045-07-01T08:30:12.000Z', endAt: '2045-09-30T09:31:45.000Z', participantIds: [1, 2, 4], personnelGroupIds: [group.body.group.id] };
+      const changed = await admin.put(`/api/admin/periods/${id}`).send(update).expect(200);
+      for (const key of ['name', 'year', 'quarter', 'startAt', 'endAt'] as const) assert.equal(changed.body.period[key], update[key]);
+      assert.equal(changed.body.deletedEvaluationCount, 2);
+      assert.equal(changed.body.period.status, before.period.status);
+      assert.equal(changed.body.period.resultPublishedAt, before.period.resultPublishedAt);
+      assert.deepEqual(changed.body.period.scores, before.period.scores);
+      assert.deepEqual(changed.body.items, before.items);
+      assert.equal(changed.body.period.participantCount, 3);
+      assert.deepEqual(changed.body.period.personnelGroups, [{ id: group.body.group.id, name: '调整后人员组' }]);
+      assert.deepEqual(periodParticipants(db, id).map((person) => person.id), [1, 2, 4]);
+      assert.deepEqual(db.prepare('SELECT * FROM evaluations WHERE id=?').get(keep.body.evaluation.id), beforeEvaluation);
+      assert.deepEqual(db.prepare('SELECT * FROM evaluation_scores WHERE evaluation_id=? ORDER BY id').all(keep.body.evaluation.id), beforeScores);
+      for (const removed of [removedTarget, removedEvaluator]) {
+        assert.equal(db.prepare('SELECT id FROM evaluations WHERE id=?').get(removed.body.evaluation.id), undefined);
+        assert.equal(db.prepare('SELECT COUNT(*) AS n FROM evaluation_scores WHERE evaluation_id=?').get(removed.body.evaluation.id)!.n, 0);
+      }
+      assert.equal(db.prepare('SELECT COUNT(*) AS n FROM reminders WHERE period_id=? AND user_id=3').get(id)!.n, 0);
+      assert.equal(db.prepare('SELECT COUNT(*) AS n FROM wecom_notifications WHERE period_id=? AND user_id=3').get(id)!.n, 0);
+      assert.equal(db.prepare('SELECT COUNT(*) AS n FROM evaluations WHERE period_id=1').get()!.n, historicalCount);
+      await three.get(`/api/evaluations/worksheet?periodId=${id}`).expect(403);
+      const addedTasks = await four.get(`/api/evaluations/worksheet?periodId=${id}`).expect(200);
+      assert.equal(addedTasks.body.rows.length, 2);
+      if (state === 'open') await four.put('/api/evaluations/draft').send(payload(id, 1)).expect(200);
+      else await four.put('/api/evaluations/draft').send(payload(id, 1)).expect(409);
+      const dashboard = await admin.get(`/api/admin/dashboard?periodId=${id}`).expect(200);
+      assert.equal(dashboard.body.stats.expected, 6); assert.equal(dashboard.body.stats.submitted, 1);
+      const results = await admin.get(`/api/admin/results?periodId=${id}`).expect(200);
+      assert.equal(results.body.items.reduce((sum: number, item: { count: number }) => sum + item.count, 0), 1);
+      if (state === 'published') {
+        const two = await person(2);
+        const result = await two.get(`/api/my/person-result?periodId=${id}`).expect(200);
+        assert.equal(result.body.averageTotal, 10);
+        await three.get(`/api/my/person-result?periodId=${id}`).expect(403);
+      }
+      const exported = await admin.get(`/api/admin/results/export?periodId=${id}`).buffer(true).parse((res, done) => { const chunks: Buffer[] = []; res.on('data', (chunk) => chunks.push(Buffer.from(chunk))); res.on('end', () => done(null, Buffer.concat(chunks))); }).expect(200);
+      const workbook = new ExcelJS.Workbook(); await workbook.xlsx.load(exported.body);
+      assert.equal(workbook.getWorksheet('评价明细')!.rowCount, 2);
+      const audit = db.prepare("SELECT metadata_json FROM audit_logs WHERE action='修改周期' AND entity_id=? ORDER BY id DESC LIMIT 1").get(String(id)) as { metadata_json: string };
+      assert.equal(JSON.parse(audit.metadata_json).deletedEvaluationCount, 2);
+    }
+  });
+
+  test('已开启周期编辑校验失败时整体回滚，非管理员不可编辑且评价项保持锁定', async () => {
+    const created = await cycle({ participantIds: [1, 2, 3] }).expect(201); const id = created.body.period.id;
+    await admin.post(`/api/admin/periods/${id}/open`).expect(200);
+    const one = await person(1);
+    const saved = await one.put('/api/evaluations/draft').send(payload(id, 3)).expect(200);
+    const before = (await admin.get(`/api/admin/periods/${id}/items`).expect(200)).body;
+    await one.put(`/api/admin/periods/${id}`).send({ name: '越权修改' }).expect(403);
+    const invalid: Array<[Record<string, unknown>, number]> = [
+      [{ participantIds: [1] }, 409], [{ participantIds: [] }, 400], [{ participantIds: [7, 8] }, 409],
+      [{ participantIds: [1, 999999] }, 400], [{ participantIds: [1, 34] }, 400],
+      [{ participantIds: [1, 2], personnelGroupIds: [999999] }, 400],
+      [{ endAt: before.period.startAt }, 400], [{ startAt: 'invalid' }, 400],
+      [{ year: 1999 }, 400], [{ quarter: 5 }, 400], [{ items: before.items }, 409],
+    ];
+    for (const [extra, status] of invalid) {
+      await admin.put(`/api/admin/periods/${id}`).send({ name: '校验失败不能保存', ...extra }).expect(status);
+      assert.deepEqual((await admin.get(`/api/admin/periods/${id}/items`).expect(200)).body, before);
+      assert.ok(db.prepare('SELECT id FROM evaluations WHERE id=?').get(saved.body.evaluation.id));
+    }
+    const duplicate = await cycle({ year: before.period.year, name: '同名校验周期' }).expect(201);
+    await admin.put(`/api/admin/periods/${id}`).send({ name: duplicate.body.period.name, participantIds: [1, 2] }).expect(409);
+    assert.deepEqual((await admin.get(`/api/admin/periods/${id}/items`).expect(200)).body, before);
+  });
+
+  test('二次修改同部门互评规则时删除失效记录和评分，重新允许时增加互评任务', async () => {
+    const created = await cycle({ participantIds: [1, 7, 8], allowSameDepartment: true }).expect(201); const id = created.body.period.id;
+    await admin.post(`/api/admin/periods/${id}/open`).expect(200);
+    const seven = await person(7); const eight = await person(8);
+    const removed = await seven.put('/api/evaluations/draft').send(payload(id, 8)).expect(200);
+    await seven.post(`/api/evaluations/${removed.body.evaluation.id}/submit`).expect(200);
+    await eight.put('/api/evaluations/draft').send(payload(id, 7)).expect(200);
+    const kept = await seven.put('/api/evaluations/draft').send(payload(id, 1)).expect(200);
+    const changed = await admin.put(`/api/admin/periods/${id}`).send({ allowSameDepartment: false }).expect(200);
+    assert.equal(changed.body.deletedEvaluationCount, 2);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM evaluations WHERE period_id=?').get(id)!.n, 1);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM evaluation_scores WHERE evaluation_id=?').get(removed.body.evaluation.id)!.n, 0);
+    assert.ok(db.prepare('SELECT id FROM evaluations WHERE id=?').get(kept.body.evaluation.id));
+    assert.deepEqual(tasksForUser(db, id, 7).map((task) => task.targetUserId), [1]);
+    await seven.put('/api/evaluations/draft').send(payload(id, 8)).expect(403);
+    await admin.put(`/api/admin/periods/${id}`).send({ allowSameDepartment: true }).expect(200);
+    assert.deepEqual(tasksForUser(db, id, 7).map((task) => task.targetUserId), [1, 8]);
+    assert.equal(tasksForUser(db, id, 7).find((task) => task.targetUserId === 8)!.status, 'not_started');
+  });
+
   test('开启时为本期名单自动匹配企业微信并逐人推送，重复开启不重复发送', async () => {
     const created = await cycle({ participantIds: [1, 2] }).expect(201); const id = created.body.period.id;
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM wecom_bindings').get()!.n, 0);

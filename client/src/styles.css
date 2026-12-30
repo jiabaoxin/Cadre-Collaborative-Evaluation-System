@@ -409,6 +409,7 @@ svg { flex-shrink: 0; }
 .admin-page-title h1 { font-size: 25px; margin-bottom: 7px; }
 .admin-page-title p { color: var(--muted); font-size: 12px; margin: 0; line-height: 1.6; }
 .title-actions, .period-actions, .row-actions { display: flex; align-items: center; gap: 7px; }
+.period-actions { flex-wrap: wrap; }
 .dashboard-period-card { display: flex; align-items: center; gap: 25px; padding: 23px 25px; margin-bottom: 17px; background: #fff; border: 1px solid var(--line); border-left: 4px solid var(--primary); border-radius: 13px; }
 .dashboard-period-card > div { margin-right: auto; }
 .dashboard-period-card > div > span { color: var(--muted); font-size: 11px; }

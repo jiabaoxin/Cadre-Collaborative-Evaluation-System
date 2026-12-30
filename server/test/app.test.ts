@@ -370,7 +370,8 @@ describe('干部协同评价后端（人员互评）', () => {
     const earlierAfter = await evaluator.get(`/api/evaluation-tasks?periodId=${earlierId}`).expect(200);
     const laterAfter = await evaluator.get(`/api/evaluation-tasks?periodId=${laterId}`).expect(200);
     assert.equal(earlierAfter.body.summary.submitted, 1); assert.equal(laterAfter.body.summary.submitted, 1);
-    await admin.put(`/api/admin/periods/${laterId}`).send({ name: '开放后禁止修改' }).expect(409);
+    await admin.put(`/api/admin/periods/${laterId}`).send({ name: '开放后仍可修改' }).expect(200);
+    await admin.put(`/api/admin/periods/${laterId}`).send({ items: editedItems }).expect(409);
     await admin.put(`/api/admin/periods/${laterId}/items`).send({ items: editedItems }).expect(409);
   });
 

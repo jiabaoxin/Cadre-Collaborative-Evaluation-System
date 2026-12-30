@@ -2,6 +2,69 @@ import { test, expect } from '@playwright/test';
 
 test.describe.configure({ mode: 'serial' });
 
+test('已开启及结果已发布周期支持二次编辑基本信息与参与人员', async ({ page }) => {
+  await login(page, '13800000000', 'Admin@123456');
+  const created = await page.request.post('/api/admin/periods', { data: {
+    name: `二次编辑验收-${Date.now()}`, year: 2048, quarter: 1,
+    startAt: '2048-01-01T00:00:12.000Z', endAt: '2048-03-31T23:59:45.000Z', participantIds: [1, 2, 3],
+  } });
+  expect(created.ok()).toBeTruthy();
+  const original = (await created.json()).period;
+  try {
+    expect((await page.request.post(`/api/admin/periods/${original.id}/open`)).ok()).toBeTruthy();
+    await page.goto('/admin/periods');
+    let row = page.getByRole('row').filter({ hasText: original.name });
+    await row.getByTestId('edit-period').click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByLabel('周期名称', { exact: true })).toHaveValue(original.name);
+    await expect(dialog.getByTestId('participant-3')).toBeChecked();
+    await expect(dialog.getByTestId('period-items-editor')).toHaveCount(0);
+    await expect(dialog).toContainText('移除人员将永久删除');
+    await dialog.getByLabel('周期名称', { exact: true }).fill(`${original.name}-已修改`);
+    await dialog.getByLabel('年度', { exact: true }).fill('2049');
+    await dialog.getByLabel('季度', { exact: true }).selectOption('2');
+    await dialog.getByLabel('开始时间', { exact: true }).fill('2049年4月1日 08:30:12');
+    await dialog.getByLabel('结束时间', { exact: true }).fill('2049年6月30日 17:40:45');
+    await dialog.getByTestId('participant-3').uncheck();
+    await dialog.getByTestId('participant-4').check();
+    await dialog.getByLabel('允许相同部门的人员进行评价').check();
+    await dialog.getByTestId('save-period').click();
+    await expect(dialog).toHaveCount(0);
+    row = page.getByRole('row').filter({ hasText: `${original.name}-已修改` });
+    await expect(row).toContainText('2049 年 · 第 2 季度');
+    await expect(row).toContainText('进行中');
+    await row.getByTestId('edit-period').click();
+    await expect(dialog.getByLabel('周期名称', { exact: true })).toHaveValue(`${original.name}-已修改`);
+    await expect(dialog.getByLabel('开始时间', { exact: true })).toHaveValue('2049年4月1日 08:30:12');
+    await expect(dialog.getByLabel('结束时间', { exact: true })).toHaveValue('2049年6月30日 17:40:45');
+    await expect(dialog.getByTestId('participant-3')).not.toBeChecked();
+    await expect(dialog.getByTestId('participant-4')).toBeChecked();
+    await expect(dialog.getByLabel('允许相同部门的人员进行评价')).toBeChecked();
+    await dialog.getByRole('button', { name: '取消', exact: true }).click();
+    expect((await page.request.post(`/api/admin/periods/${original.id}/close`)).ok()).toBeTruthy();
+    const publishedResponse = await page.request.post(`/api/admin/periods/${original.id}/publish-result`, { data: { publish: true } });
+    expect(publishedResponse.ok()).toBeTruthy();
+    const publishedAt = (await publishedResponse.json()).period.resultPublishedAt;
+    await page.reload();
+    await row.getByTestId('edit-period').click();
+    await dialog.getByLabel('周期名称', { exact: true }).fill(`${original.name}-发布后修改`);
+    await dialog.getByTestId('participant-2').uncheck();
+    await dialog.getByTestId('save-period').click();
+    await expect(dialog).toHaveCount(0);
+    const finalRow = page.getByRole('row').filter({ hasText: `${original.name}-发布后修改` });
+    await expect(finalRow).toContainText('2 人');
+    await expect(finalRow).toContainText('已关闭');
+    await expect(finalRow).toContainText('已发布');
+    const detail = await (await page.request.get(`/api/admin/periods/${original.id}/items`)).json();
+    expect(detail.period.resultPublishedAt).toBe(publishedAt);
+    expect(detail.participants.map((person: { id: number }) => person.id)).toEqual([1, 4]);
+    await finalRow.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: 'test-results/period-second-edit-desktop.png', fullPage: true });
+  } finally {
+    await page.request.delete(`/api/admin/periods/${original.id}`);
+  }
+});
+
 async function login(page: import('@playwright/test').Page, phone: string, password: string) {
   await page.goto('/login');
   await page.getByTestId('phone-input').fill(phone);

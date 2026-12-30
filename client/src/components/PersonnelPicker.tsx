@@ -29,9 +29,10 @@ interface Props {
   groupIds?: number[];
   onChange: (ids: number[]) => void;
   onGroupsChange?: (ids: number[]) => void;
+  preserveUnavailable?: boolean;
 }
 
-export default function PersonnelPicker({ users, groups = [], selected, groupIds = [], onChange, onGroupsChange }: Props) {
+export default function PersonnelPicker({ users, groups = [], selected, groupIds = [], onChange, onGroupsChange, preserveUnavailable = false }: Props) {
   const [search, setSearch] = useState('');
   const selectedIds = new Set(selected);
   const available = useMemo(() => new Set(users.filter((user) => user.isActive && user.departmentActive !== false).map((user) => user.id)), [users]);
@@ -52,7 +53,7 @@ export default function PersonnelPicker({ users, groups = [], selected, groupIds
         <input type="checkbox" data-testid={`personnel-group-${group.id}`} checked={groupIds.includes(group.id)} onChange={() => selectGroup(group)} />
         <span>{group.name}<small>{group.memberIds.filter((id) => available.has(id)).length} 人可选</small></span>
       </label>)}{!groups.some((group) => group.isActive) && <p className="form-note">暂无启用的人员组，可直接选择成员，或到人员管理创建人员组。</p>}</div></>}
-    {onGroupsChange && selected.some((id) => !available.has(id)) && <div className="picker-warning"><span>名单中有已停用或不再可选的人员，请在开启周期前移除。</span><Button type="button" size="sm" variant="ghost" onClick={() => onChange(selected.filter((id) => available.has(id)))}>移除失效成员</Button></div>}
+    {onGroupsChange && selected.some((id) => !available.has(id)) && <div className="picker-warning"><span>{preserveUnavailable ? '原名单中已停用的人员可保留，也可手动移除；新增人员须处于启用状态。' : '名单中有已停用或不再可选的人员，请在开启周期前移除。'}</span><Button type="button" size="sm" variant="ghost" onClick={() => onChange(selected.filter((id) => available.has(id)))}>移除失效成员</Button></div>}
     <div className="picker-toolbar"><div className="search-box"><Search size={16} /><Input aria-label="搜索参与人员" placeholder="搜索姓名、手机号或部门" value={search} onChange={(event) => setSearch(event.target.value)} /></div>
       <Button type="button" size="sm" variant="ghost" onClick={() => onChange([...new Set([...selected, ...filtered.filter((user) => user.isActive && user.departmentActive !== false).map((user) => user.id)])])}>全选筛选结果</Button>
       <Button type="button" size="sm" variant="ghost" onClick={() => { onChange([]); onGroupsChange?.([]); }}>清空</Button><strong className="picker-count">已选 {selected.length} 人</strong></div>

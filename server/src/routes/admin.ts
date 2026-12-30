@@ -14,7 +14,7 @@ import { getEvaluation } from './evaluations.js';
 import { buildResultsWorkbook } from '../resultsExport.js';
 import { updateWecomBinding } from '../wecomBinding.js';
 import type { WecomService } from '../wecom.js';
-import { freezePeriodRoster, idList, participantPerson, periodParticipants, savePeriodRoster } from '../participants.js';
+import { freezePeriodRoster, idList, participantPerson, periodParticipants, removeExcludedParticipantData, savePeriodRoster, validateOpenedRoster } from '../participants.js';
 import { dispatchPeriodNotices, notificationSummary, queuePeriodNotices, saveWecomNotificationsEnabled, wecomNotificationsEnabled } from '../wecomNotices.js';
 import { resolveWecomAccount } from '../wecomAccounts.js';
 import { adminUser, directoryOnlyUsers, directoryStatus, isDirectoryManaged, syncWecomDirectory } from '../wecomDirectory.js';
@@ -585,10 +585,12 @@ export function createAdminRouter(db: DatabaseSync) {
   });
   router.put('/periods/:id', (req, res) => {
     const id = requiredId(req.params.id, '周期ID'); const body = bodyObject(req);
-    transaction(db, () => {
+    const changes = transaction(db, () => {
       const row = db.prepare('SELECT * FROM periods WHERE id = ?').get(id) as Record<string, unknown> | undefined;
       if (!row) fail(404, '评价周期不存在');
-      if (row.status !== 'draft') fail(409, '只有草稿周期可以修改基本信息和表单');
+      if (row.status !== 'draft' && body.items !== undefined) fail(409, '周期开启后不能修改评价项及其顺序');
+      const before = periodById(db, id);
+      const previousParticipantIds = periodParticipants(db, id).map((person) => person.id);
       const year = body.year === undefined ? Number(row.year) : Number(body.year);
       const quarter = body.quarter === undefined ? Number(row.quarter) : Number(body.quarter);
       if (!Number.isInteger(year) || year < 2000 || year > 2100) fail(400, '年度格式不正确');
@@ -603,9 +605,14 @@ export function createAdminRouter(db: DatabaseSync) {
       db.prepare(`UPDATE periods SET name = ?, year = ?, quarter = ?, start_at = ?, end_at = ?, allow_same_department = ?, items_json = ?, updated_at = ? WHERE id = ?`)
         .run(name, year, quarter, startAt, endAt, allowSameDepartment ? 1 : 0, JSON.stringify(items), now(), id);
       if (body.participantIds !== undefined || body.personnelGroupIds !== undefined) savePeriodRoster(db, id, body);
+      if (row.status !== 'draft') validateOpenedRoster(db, id);
+      const deletedEvaluationCount = removeExcludedParticipantData(db, id);
+      const participantIds = periodParticipants(db, id).map((person) => person.id);
+      const changes = { before, after: periodById(db, id), previousParticipantIds, participantIds, deletedEvaluationCount };
+      audit(db, req, '修改周期', 'period', id, changes);
+      return changes;
     });
-    audit(db, req, '修改周期', 'period', id);
-    res.json({ period: periodById(db, id), items: periodItems(db, id) });
+    res.json({ period: periodById(db, id), items: periodItems(db, id), deletedEvaluationCount: changes.deletedEvaluationCount });
   });
   router.delete('/periods/:id', (req, res) => {
     const id = requiredId(req.params.id, '周期ID');

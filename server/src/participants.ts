@@ -23,13 +23,17 @@ function snapshot(db: DatabaseSync, userId: number): Record<string, unknown> | u
     WHERE u.id = ?`).get(userId) as Record<string, unknown> | undefined;
 }
 
-function replaceRoster(db: DatabaseSync, periodId: number, ids: number[], groups: SourceGroup[]): void {
-  db.prepare('DELETE FROM period_participants WHERE period_id = ?').run(periodId);
+function replaceRoster(db: DatabaseSync, periodId: number, ids: number[], groups: SourceGroup[], preserveExisting = false): void {
+  // 已开启周期只增删成员，保留留任成员在开启时的姓名、部门与互评组快照。
+  const retained = preserveExisting ? new Set(periodParticipants(db, periodId).map((person) => person.id)) : new Set<number>();
+  if (preserveExisting) db.prepare(`DELETE FROM period_participants WHERE period_id = ? AND user_id NOT IN (${ids.map(() => '?').join(',')})`).run(periodId, ...ids);
+  else db.prepare('DELETE FROM period_participants WHERE period_id = ?').run(periodId);
   const insert = db.prepare(`INSERT INTO period_participants
     (period_id, user_id, name, phone, position, department_id, department_name, department_path, company, group_path, sort_order)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   let count = 0;
   for (const id of ids) {
+    if (retained.has(id)) { count++; continue; }
     const row = snapshot(db, id);
     if (!row) continue;
     insert.run(periodId, id, String(row.name), String(row.phone), String(row.position ?? ''), Number(row.department_id),
@@ -85,11 +89,15 @@ export function initializePersonnel(db: DatabaseSync): void {
 export function savePeriodRoster(db: DatabaseSync, periodId: number, body: Record<string, unknown>): void {
   const current = db.prepare('SELECT status, personnel_groups_json FROM periods WHERE id = ?').get(periodId) as { status: string; personnel_groups_json: string } | undefined;
   if (!current) fail(404, '评价周期不存在');
-  if (current.status !== 'draft') fail(409, '周期开启后不能修改参与名单');
+  const preserveExisting = current.status !== 'draft';
+  const retained = new Set(preserveExisting ? periodParticipants(db, periodId).map((person) => person.id) : []);
   let groups: SourceGroup[] = JSON.parse(current.personnel_groups_json);
   if (body.personnelGroupIds !== undefined) {
+    const previousGroups = groups;
     groups = idList(body.personnelGroupIds, '人员组').map((id) => {
       const group = db.prepare('SELECT id,name FROM personnel_groups WHERE id = ? AND is_active = 1').get(id) as SourceGroup | undefined;
+      const previous = preserveExisting ? previousGroups.find((entry) => entry.id === id) : undefined;
+      if (previous) return previous;
       if (!group) fail(400, '所选人员组不存在或已停用');
       return { id: Number(group.id), name: group.name };
     });
@@ -103,8 +111,31 @@ export function savePeriodRoster(db: DatabaseSync, periodId: number, body: Recor
   } else ids = activeCadreIds(db);
   if (!ids.length) fail(400, '请至少选择一名参与评价的干部');
   const allowed = new Set(activeCadreIds(db));
-  if (ids.some((id) => !allowed.has(id))) fail(400, '参与人员必须是干部名单中已启用且所属部门已启用的评价人');
-  replaceRoster(db, periodId, ids, groups);
+  if (ids.some((id) => !allowed.has(id) && !retained.has(id))) fail(400, '新增参与人员必须是干部名单中已启用且所属部门已启用的评价人');
+  replaceRoster(db, periodId, ids, groups, preserveExisting);
+}
+
+export function validateOpenedRoster(db: DatabaseSync, periodId: number): void {
+  const roster = periodParticipants(db, periodId);
+  const current = db.prepare('SELECT allow_same_department FROM periods WHERE id = ?').get(periodId) as { allow_same_department: number };
+  if (roster.length < 2) fail(409, '已开启的周期至少需要两名参与人员');
+  if (!Boolean(current.allow_same_department) && new Set(roster.map((person) => person.groupPath)).size < 2) fail(409, '不允许同部门互评时，至少需要两名来自不同互评组的参与人员');
+}
+
+/** 与名单变更处于同一事务中，删除移出人员或不再允许的同组评价及其评分。 */
+export function removeExcludedParticipantData(db: DatabaseSync, periodId: number): number {
+  const result = db.prepare(`DELETE FROM evaluations WHERE period_id = ? AND (
+    evaluator_id NOT IN (SELECT user_id FROM period_participants WHERE period_id = ?)
+    OR (target_user_id IS NOT NULL AND target_user_id NOT IN (SELECT user_id FROM period_participants WHERE period_id = ?))
+    OR EXISTS (SELECT 1 FROM periods p
+      JOIN period_participants a ON a.period_id = p.id
+      JOIN period_participants b ON b.period_id = p.id AND b.group_path = a.group_path
+      WHERE p.id = evaluations.period_id AND p.allow_same_department = 0
+        AND a.user_id = evaluations.evaluator_id AND b.user_id = evaluations.target_user_id))`)
+    .run(periodId, periodId, periodId);
+  db.prepare('DELETE FROM reminders WHERE period_id = ? AND user_id NOT IN (SELECT user_id FROM period_participants WHERE period_id = ?)').run(periodId, periodId);
+  db.prepare('DELETE FROM wecom_notifications WHERE period_id = ? AND user_id NOT IN (SELECT user_id FROM period_participants WHERE period_id = ?)').run(periodId, periodId);
+  return Number(result.changes);
 }
 
 export function periodParticipants(db: DatabaseSync, periodId: number): PeriodParticipant[] {
